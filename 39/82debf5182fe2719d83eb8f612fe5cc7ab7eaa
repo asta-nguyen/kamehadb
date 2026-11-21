@@ -1,0 +1,36 @@
+apps/desktop/src/components/connection-dialog.tsx
+  s_413e898724f5bd::t_58932e5813a8bf 23,77,127,129-130,135,151,157,161,186,314-315
+docs/llm/workflows/engine-explorers.md
+  s_413e898724f5bd::t_ee9a0cdfd3fcba 128,161,163
+CHANGELOG.md
+  s_413e898724f5bd::t_54d6f6e4d276fd 12-13
+apps/desktop/src/components/redis-explorer.tsx
+  s_413e898724f5bd::t_12ae16e8babe81 17,27,218-229
+apps/desktop/src/components/redis-query.tsx
+  s_413e898724f5bd::t_9548903180b573 198
+  s_413e898724f5bd::t_f1e40c48fe38be 229
+apps/desktop/src/components/connection-dialog-fields.test.tsx
+  s_413e898724f5bd::t_2310be46d7b8ff 8,93-117
+  s_413e898724f5bd::t_d3ee2e9f7b4673 118
+apps/desktop/src/components/connection-dialog-fields.tsx
+  s_413e898724f5bd::t_5efa0829a8d91a 485-487,512-514
+  s_413e898724f5bd::t_6cdba3127460e4 5,8,15,19,441-454,458-459,466-467,472-481,483-484,488-511,515-528
+docs/llm/workflows/connections-and-workspace.md
+  s_413e898724f5bd::t_8a57bba4b4cc66 63,73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3982debf5182fe2719d83eb8f612fe5cc7ab7eaa",
+  "prompts": {},
+  "sessions": {
+    "s_413e898724f5bd": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "indigo-pudding",
+        "model": "unknown"
+      },
+      "human_author": "asta-nguyen <asta.dev.520@gmail.com>"
+    }
+  }
+}
