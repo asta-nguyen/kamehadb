@@ -8,7 +8,12 @@ import { useSaveQueryHistory } from '@/hooks/use-query-history';
 import { useTableColumns } from '@/hooks/use-schema';
 import { QueryHistoryPanel } from '@/components/query-history-panel';
 import { api } from '@/lib/api';
-import { buildRowUpdateQuery, getQueryResultEditabilityState, inferSimpleSelectTableId } from '@/lib/table-editability';
+import {
+  buildRowUpdateQuery,
+  formatSqlCellEditValue,
+  getQueryResultEditabilityState,
+  inferSimpleSelectTableId,
+} from '@/lib/table-editability';
 import { EditorView } from '@codemirror/view';
 import { sql as sqlLang } from '@codemirror/lang-sql';
 import { setDiagnostics } from '@codemirror/lint';
@@ -568,7 +573,7 @@ function QueryResultTable({
       const row = result.rows[rowIndex];
       if (!row) return;
       const oldValue = row[column];
-      if (String(oldValue ?? '') === newValue) return;
+      if (formatSqlCellEditValue(oldValue) === newValue) return;
 
       const sql = buildRowUpdateQuery({
         tableId: editability.tableId,
@@ -647,9 +652,8 @@ function QueryResultTable({
               : 'datetime-local'
             : 'text';
         const formatDefault = (inputValue: unknown): string => {
-          if (inputValue === null || inputValue === undefined) return '';
-          const stringValue = String(inputValue);
-          if (isDate && stringValue.includes('T')) {
+          const stringValue = formatSqlCellEditValue(inputValue);
+          if (inputType !== 'text' && stringValue.includes('T')) {
             if (inputType === 'date') return stringValue.slice(0, 10);
             return stringValue.slice(0, 16);
           }

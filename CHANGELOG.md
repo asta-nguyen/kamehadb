@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **SQL JSON cell editing** — objects and arrays open as JSON text instead of `[object Object]`, and closing an unchanged JSON edit does not send an update.
 - **MCP account setup on macOS** — creating and revoking managed read-only accounts now uses in-app confirmation dialogs instead of WebView prompts that could silently cancel the operation.
 - **Landing page on phones** — the footer no longer overflows the viewport, a menu button exposes Features/Download/Changelog/Team (the home page now uses the same nav as the other pages), the 3D hero is skipped on small screens, and the schema diagram pans sideways instead of overlapping and clipping its tables.
 - **Landing page readability and accessibility** — the always-dark hero terminal is legible in light mode, amber buttons use dark text (white was 2.15:1), engine card text and footer links are larger and higher contrast, motion respects `prefers-reduced-motion`, and a skip-to-content link was added.
