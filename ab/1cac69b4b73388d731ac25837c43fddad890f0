@@ -1,0 +1,30 @@
+apps/desktop/src/lib/table-editability.ts
+  s_413e898724f5bd::t_e36ba5c6584cc7 14-19
+CHANGELOG.md
+  s_413e898724f5bd::t_d081097549a0c1 18
+apps/desktop/src/components/table-view.tsx
+  s_413e898724f5bd::t_7b78501a6af959 56,264,378-379
+docs/llm/workflows/sql-workspace.md
+  s_413e898724f5bd::t_fb5c7789d380ed 202,221
+apps/desktop/src/lib/table-editability.test.ts
+  s_413e898724f5bd::t_4982462b0553e4 3,15-27
+  s_413e898724f5bd::t_89331ac37c05f3 28
+apps/desktop/src/components/sql-editor.tsx
+  s_413e898724f5bd::t_4be855a49b5d3e 11-16,576,655-656
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ab1cac69b4b73388d731ac25837c43fddad890f0",
+  "prompts": {},
+  "sessions": {
+    "s_413e898724f5bd": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "indigo-pudding",
+        "model": "unknown"
+      },
+      "human_author": "asta-nguyen <asta.dev.520@gmail.com>"
+    }
+  }
+}
