@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CreateConnectionProfileInput, DbKind } from '@kamehadb/shared';
 import { KIND } from '@/lib/kinds';
 import { SSL_KINDS } from '@/lib/constants';
-import { ConnectionDetailsSection, loadRootCACertificateFile } from './connection-dialog-fields';
+import { ConnectionDetailsSection, DialogActions, loadRootCACertificateFile } from './connection-dialog-fields';
 
 const storeMocks = vi.hoisted(() => ({
   openNewQueryTab: vi.fn(),
@@ -88,5 +88,31 @@ describe('ConnectionDetailsSection Root CA', () => {
     const form = { setValue, clearErrors: vi.fn() } as unknown as UseFormReturn<CreateConnectionProfileInput>;
     await loadRootCACertificateFile({ text: async () => pem }, form);
     expect(setValue).toHaveBeenCalledWith('sslCaCert', pem, { shouldDirty: true });
+  });
+});
+
+describe('Test Connection feedback', () => {
+  const actions = { isEditing: false, isTesting: false, isSaving: false, onCancel: vi.fn(), onTest: vi.fn() };
+
+  it('shows an inline failure and actionable help for an unsuccessful probe', () => {
+    const html = renderToStaticMarkup(
+      <DialogActions {...actions} testResult={{ success: false, message: 'invalid Root CA PEM' }} />,
+    );
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('invalid Root CA PEM');
+    expect(html).toContain('Check the SSL settings');
+    expect(html).toContain('Copy safe details');
+  });
+
+  it('preserves a rejected Wails message and shows network troubleshooting', () => {
+    const html = renderToStaticMarkup(<DialogActions {...actions} testError="connection refused" />);
+    expect(html).toContain('connection refused');
+    expect(html).toContain('Check the hostname, port');
+  });
+
+  it('shows progress instead of a previous failure during a retry', () => {
+    const html = renderToStaticMarkup(<DialogActions {...actions} isTesting testError="connection refused" />);
+    expect(html).toContain('Testing connection...');
+    expect(html).not.toContain('connection refused');
   });
 });

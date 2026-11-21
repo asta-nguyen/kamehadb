@@ -2,18 +2,21 @@ import type { UseFormReturn } from 'react-hook-form';
 import {
   type CreateConnectionProfileInput,
   type DbKind,
+  type TestConnectionResult,
   isPasswordRequired,
   isUsernameRequired,
+  safeErrorMessage,
 } from '@kamehadb/shared';
 import { KIND, DEFAULT_PORTS, isFileDatabaseKind } from '@/lib/kinds';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Check, Plus, FolderOpen } from 'lucide-react';
+import { Check, Copy, Plus, FolderOpen } from 'lucide-react';
 import { Spinner } from '@/components/ui/spinner';
 import { DbIcon } from '@/components/db-icon';
 import { KIND_LABELS, KINDS, PRESET_COLORS, SSL_KINDS } from '@/lib/constants';
+import { toastError, toastSuccess } from '@/lib/toast';
 
 // Keep file-selected PEM in the same field used by manual entry and save payloads.
 export function loadRootCACertificateFile(
@@ -435,43 +438,94 @@ export function ConnectionDetailsSection({
   );
 }
 
+// Copy only app-written diagnostics: server and driver messages may contain a DSN or secrets.
+function connectionTestHelp(message: string): string {
+  if (/certificate|root ca|\btls\b|\bssl\b|x509/i.test(message)) {
+    return 'Check the SSL settings and the server certificate or Root CA.';
+  }
+  if (/authentication|access denied|wrongpass|noauth|password|username|login failed/i.test(message)) {
+    return 'Check the username, password, and account permissions.';
+  }
+  if (/connection refused|timed? ?out|deadline exceeded|no such host|host not found|unreachable/i.test(message)) {
+    return 'Check the hostname, port, and whether the server is reachable.';
+  }
+  return 'Review the connection settings and try again.';
+}
+
 export function DialogActions({
   isEditing,
   isTesting,
-  testMessage,
-  testSuccess,
-  testServerVersion,
+  testResult,
+  testError,
   isSaving,
   onCancel,
   onTest,
 }: {
   isEditing: boolean;
   isTesting: boolean;
-  testMessage?: string;
-  testSuccess?: boolean;
-  testServerVersion?: string;
+  testResult?: TestConnectionResult;
+  testError?: unknown;
   isSaving: boolean;
   onCancel: () => void;
   onTest: () => void;
 }) {
+  const failure =
+    testError != null
+      ? typeof testError === 'string'
+        ? testError
+        : safeErrorMessage(testError, 'Connection failed')
+      : testResult?.success === false
+        ? testResult.message || 'Connection failed'
+        : null;
+  const help = failure ? connectionTestHelp(failure) : null;
+
   return (
-    <div className="flex items-center gap-3 pt-2 pb-1">
-      <Button type="button" variant="outline" size="sm" onClick={onTest} disabled={isTesting}>
-        Test
-      </Button>
-      {testMessage != null && (
-        <span className={`text-xs ${testSuccess ? 'text-primary' : 'text-destructive'}`}>
-          {testSuccess ? `Connected (${testServerVersion ?? 'ok'})` : testMessage}
-        </span>
-      )}
-      <div className="flex-1" />
-      <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-        Cancel
-      </Button>
-      <Button size="sm" type="submit" disabled={isSaving}>
-        {isSaving ? <Spinner size="sm" className="size-3.5" /> : null}
-        {isEditing ? 'Update' : 'Save'}
-      </Button>
+    <div className="space-y-2 pt-2 pb-1">
+      {isTesting ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          Testing connection...
+        </p>
+      ) : failure ? (
+        <div className="space-y-1 rounded-lg border border-destructive/30 p-2 text-xs">
+          <div role="alert" className="space-y-1">
+            <p className="break-words text-destructive">{failure}</p>
+            <p className="text-muted-foreground">{help}</p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(`Connection test failed. ${help}`);
+                toastSuccess('Connection help copied');
+              } catch {
+                toastError('Failed to copy connection help');
+              }
+            }}
+          >
+            <Copy className="size-3" />
+            Copy safe details
+          </Button>
+        </div>
+      ) : testResult?.success ? (
+        <p role="status" className="text-xs text-primary">
+          Connected ({testResult.serverVersion ?? 'ok'})
+        </p>
+      ) : null}
+      <div className="flex items-center gap-3">
+        <Button type="button" variant="outline" size="sm" onClick={onTest} disabled={isTesting}>
+          Test Connection
+        </Button>
+        <div className="flex-1" />
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="sm" type="submit" disabled={isSaving}>
+          {isSaving ? <Spinner size="sm" className="size-3.5" /> : null}
+          {isEditing ? 'Update' : 'Save'}
+        </Button>
+      </div>
     </div>
   );
 }
