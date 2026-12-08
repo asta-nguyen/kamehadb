@@ -1,0 +1,91 @@
+internal/store/profiles.go
+  s_3112c91ca1fad6::t_8a30e1337a1e67 54-55
+  s_3112c91ca1fad6::t_995b72d0101b48 337,341-342,346,353-354,367-368
+  s_3112c91ca1fad6::t_8f39016e80e786 29-30
+apps/desktop/src/lib/query-keys.ts
+  s_3112c91ca1fad6::t_efb8985a2d0ed3 3
+internal/api/connections.go
+  s_3112c91ca1fad6::t_05931c900d7c55 137-166
+apps/desktop/src/components/sidebar.helpers.tsx
+  s_3112c91ca1fad6::t_5908cb61992829 1-3,9-58
+  s_3112c91ca1fad6::t_8dde67fcdfa727 59
+CHANGELOG.md
+  s_3112c91ca1fad6::t_4eab2144b83f5a 10-13
+apps/desktop/wailsjs/go/api/ConnectionsService.js
+  s_3112c91ca1fad6::t_c2b03338e43ea2 21-24,33-36,41-48,53-56,61-63
+  s_3112c91ca1fad6::t_0f8f6fe594eb30 64
+apps/desktop/src/components/sidebar-workspace-dialogs.tsx
+  s_3112c91ca1fad6::t_698e81c459380b 34
+  s_3112c91ca1fad6::t_ae4794523d9470 1-33,35-152
+  s_3112c91ca1fad6::t_710df13b5395ac 153-155
+docs/agent-devkit/INDEX.md
+  s_3112c91ca1fad6::t_0186b7e053eac4 9
+apps/desktop/src/components/sidebar-dropdown-menu.tsx
+  s_3112c91ca1fad6::t_dab571c7d02eb5 5-9,22-36,47-49,59-61,92-126
+  s_3112c91ca1fad6::t_182e5bebfa5953 127
+apps/desktop/src/components/sidebar.helpers.test.ts
+  s_3112c91ca1fad6::t_3d67030651f6a3 2-4,30-79,84-107
+  s_3112c91ca1fad6::t_4ec38c362689ce 80-83
+  s_3112c91ca1fad6::t_d303d26df19847 1,5-12
+internal/store/connection_workspaces.go
+  s_3112c91ca1fad6::t_f577b6c6f6929d 195
+  s_3112c91ca1fad6::t_8919b692326db1 1-3,5-194,196-251
+  s_3112c91ca1fad6::t_59817be1cd6aa4 4
+apps/desktop/src/hooks/use-connections.ts
+  s_3112c91ca1fad6::t_d8971c31b7136b 18-75
+docs/llm/workflows/connection-workspaces.md
+  s_3112c91ca1fad6::t_d452b3acd0a838 1-153
+apps/desktop/src/hooks/use-connections.test.tsx
+  s_3112c91ca1fad6::t_0f916478b8b329 1-90
+packages/shared/src/schemas.ts
+  s_3112c91ca1fad6::t_82968415ad716b 157-160,179-190
+apps/desktop/wailsjs/go/models.ts
+  s_3112c91ca1fad6::t_c2b03338e43ea2 1877-1894,1910-1911,1935-1936
+internal/store/connection_workspaces_test.go
+  s_3112c91ca1fad6::t_8ff18b2a516839 1-5,7-213,262-290
+  s_3112c91ca1fad6::t_47843c8c2d8c56 6
+  s_3112c91ca1fad6::t_6651340431e176 214-261
+internal/api/connection-workspaces_test.go
+  s_3112c91ca1fad6::t_7a73618db33ad2 1-60
+internal/store/migrate.go
+  s_3112c91ca1fad6::t_1128734ff96f4b 84-101
+apps/desktop/wailsjs/go/api/ConnectionsService.d.ts
+  s_3112c91ca1fad6::t_c2b03338e43ea2 16-17,22-23,26-29,32-33,36
+  s_3112c91ca1fad6::t_75e8726ea60dea 37
+apps/desktop/src/lib/api.ts
+  s_3112c91ca1fad6::t_868deccf314f82 112,118-131
+  s_3112c91ca1fad6::t_bf1cdd25590de3 7,10,12-14,16
+  s_3112c91ca1fad6::t_82fbf515dfedc5 132
+docs/llm/INDEX.md
+  s_3112c91ca1fad6::t_8ce90f89055a11 40
+  s_3112c91ca1fad6::t_ae81afd5e4391c 15
+apps/desktop/src/components/sidebar-workspace-dialogs.test.tsx
+  s_3112c91ca1fad6::t_6ef889f0295e66 1-49
+docs/agent-devkit/changes/archive/2026-11-21-connection-workspaces/design.md
+  s_3112c91ca1fad6::t_3f6363ae168a13 40
+  s_3112c91ca1fad6::t_a24a45a8a0f046 37-39
+docs/llm/workflows/connections-and-workspace.md
+  s_3112c91ca1fad6::t_cbdace0efa157d 78
+apps/desktop/src/components/sidebar.tsx
+  s_3112c91ca1fad6::t_25b6727c773d22 292,298,301-303,305
+  s_3112c91ca1fad6::t_7bc540f3761a01 2-8,11-18,37-38,40-42,44,54,64-65,69-70,90-91,125-144,176-183,193-195,260-261,263-268,270,272-277,279-286,289-291,293,296,309,311-312,314-335,337-350,357,363-366,372-385,462-474,484,487-508,525-533,535
+  s_3112c91ca1fad6::t_82e2e6f9d9e5d4 297,299-300,304,306-307
+  s_3112c91ca1fad6::t_bf59127dd998b7 534
+  s_3112c91ca1fad6::t_824f878bf0daba 536-538
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9bc88a35d401ab74d8a1a1386424a99ac905f685",
+  "prompts": {},
+  "sessions": {
+    "s_3112c91ca1fad6": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "gorgeous-cephalopod",
+        "model": "unknown"
+      },
+      "human_author": "asta-nguyen <asta.dev.520@gmail.com>"
+    }
+  }
+}
