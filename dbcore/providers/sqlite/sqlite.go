@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -60,18 +61,34 @@ func NewMCP(filePath string) (*Adapter, error) {
 	if filePath == "" {
 		return nil, errors.New("SQLite file path is required")
 	}
-	db, err := sql.Open("sqlite", "file:"+filePath+"?mode=ro")
+	db, err := openReadOnly(filePath)
+	if err != nil {
+		return nil, err
+	}
+	return &Adapter{db: db, path: filePath, previewScope: engines.NewPreviewScope(engines.KindSQLite)}, nil
+}
+
+// readOnlyDSN opens the file with mode=ro and has the driver run
+// PRAGMA query_only on every connection it opens, so a reconnect cannot drop
+// the guard. query_only also covers temp and attached databases.
+func readOnlyDSN(path string) string {
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(1)"}
+	return uri.String()
+}
+
+// openReadOnly opens a separate single-connection handle that SQLite itself
+// keeps read-only.
+func openReadOnly(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", readOnlyDSN(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-
 	if err := configureMemory(db); err != nil {
 		db.Close()
 		return nil, err
 	}
-
-	return &Adapter{db: db, path: filePath, previewScope: engines.NewPreviewScope(engines.KindSQLite)}, nil
+	return db, nil
 }
 
 func esc(id string) string { return engines.QuoteIdentifier(engines.KindSQLite, id) }
@@ -543,6 +560,41 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 		}, nil
 	}
 	rows, err := a.db.QueryContext(ctx, input.Query, input.Params...)
+	if err != nil {
+		return nil, err
+	}
+	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if mapRows == nil {
+		mapRows = []map[string]any{}
+	}
+	return budget.Apply(&engines.QueryResult{
+		Columns:    qcols,
+		Rows:       mapRows,
+		RowCount:   int64(len(mapRows)),
+		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
+		Truncated:  truncated,
+	}), nil
+}
+
+// RunQueryReadOnly runs the query on a separate read-only handle, used for
+// connections marked read-only, so SQLite rejects any write the keyword
+// screening missed.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	start := time.Now()
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	db, err := openReadOnly(a.path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
+	rows, err := db.QueryContext(ctx, input.Query, input.Params...)
 	if err != nil {
 		return nil, err
 	}

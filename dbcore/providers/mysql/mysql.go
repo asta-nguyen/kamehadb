@@ -543,9 +543,50 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	}), nil
 }
 
+// beginReadOnly starts START TRANSACTION READ ONLY, so the server rejects
+// writes to non-temporary tables that the keyword screening missed. The
+// driver keeps multi-statement strings disabled, so a statement chain cannot
+// end the transaction first.
+func (a *Adapter) beginReadOnly(ctx context.Context) (*sql.Tx, error) {
+	return a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
+
+// RunQueryReadOnly is RunQuery inside a READ ONLY transaction, used for
+// connections marked read-only.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	start := time.Now()
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tx, err := a.beginReadOnly(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
+	rows, err := tx.QueryContext(ctx, input.Query, input.Params...)
+	if err != nil {
+		return nil, err
+	}
+	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if mapRows == nil {
+		mapRows = []map[string]any{}
+	}
+	return budget.Apply(&engines.QueryResult{
+		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
+		Truncated:  truncated,
+	}), nil
+}
+
 // RunQueryBounded is the MCP-only bounded read: stops after maxRows+1 rows so
 // a large result is never buffered whole. Go drivers honour ctx cancel, so
-// the pooled conn is released rather than destroyed.
+// the pooled conn is released rather than destroyed. It runs in a READ ONLY
+// transaction on top of the managed account's SELECT-only grants.
 func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQueryInput) (*engines.BoundedQueryResult, error) {
 	start := time.Now()
 	rowLimit := input.MaxRows
@@ -555,7 +596,12 @@ func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQuer
 	if timeoutWeakenRe.MatchString(input.Query) {
 		return nil, errors.New("SET_VAR(max_execution_time=...) hints are not allowed in MCP queries")
 	}
-	rows, err := a.queryRows(ctx, input.Query)
+	tx, err := a.beginReadOnly(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, input.Query)
 	if err != nil {
 		return nil, err
 	}

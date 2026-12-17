@@ -35,6 +35,15 @@ type QueryExporter interface {
 	ExportQueryCSV(ctx context.Context, input RunQueryInput, writer io.Writer) (*QueryExportStats, error)
 }
 
+// ReadOnlyRunner runs a GUI query inside a database-enforced read-only scope
+// (a READ ONLY transaction or a read-only connection). Keyword screening in
+// sqlsafety is only a heuristic; this is the layer that actually stops a
+// write for connections marked read-only. Engines without it rely on the
+// screening alone.
+type ReadOnlyRunner interface {
+	RunQueryReadOnly(ctx context.Context, input RunQueryInput) (*QueryResult, error)
+}
+
 // Optional capabilities (TS `?` members):
 type SchemaSearcher interface {
 	SearchSchema(ctx context.Context, input SchemaSearchInput) ([]SchemaSearchMatch, error)

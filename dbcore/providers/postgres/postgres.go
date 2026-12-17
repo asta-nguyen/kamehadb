@@ -209,6 +209,39 @@ func (a *Adapter) collect(ctx context.Context, sql string, args []any, maxRows i
 		}
 	}()
 
+	return readRows(rows, maxRows, budget)
+}
+
+// collectReadOnly is collect inside a READ ONLY transaction, so the server
+// rejects any write the keyword screening missed (setval, writing functions,
+// data-modifying CTEs). The default extended protocol also rejects statement
+// chains such as "SELECT 1; COMMIT; DELETE ...".
+func (a *Adapter) collectReadOnly(ctx context.Context, sql string, args []any, maxRows int64, budget *engines.ResultBudget) (*collected, error) {
+	tx, err := a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), readOnlyRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	if a.timeoutMs > 0 {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", a.timeoutMs)); err != nil {
+			return nil, ErrTimeoutUnavailable
+		}
+	}
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return readRows(rows, maxRows, budget)
+}
+
+const readOnlyRollbackTimeout = 5 * time.Second
+
+func readRows(rows pgx.Rows, maxRows int64, budget *engines.ResultBudget) (*collected, error) {
 	fields := rows.FieldDescriptions()
 	if budget != nil {
 		if err := budget.SetColumns(queryColumns(fields)); err != nil {
@@ -247,7 +280,7 @@ func (a *Adapter) collect(ctx context.Context, sql string, args []any, maxRows i
 		}
 		out.rows = append(out.rows, vals)
 	}
-	err = rows.Err()
+	err := rows.Err()
 	if budget != nil {
 		err = budget.Error(err)
 	}
@@ -784,15 +817,34 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	}), nil
 }
 
+// RunQueryReadOnly is RunQuery inside a READ ONLY transaction, used for
+// connections marked read-only.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	start := time.Now()
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
+	res, err := a.collectReadOnly(ctx, input.Query, input.Params, engines.MaxGuiRows, budget)
+	if err != nil {
+		return nil, err
+	}
+	return budget.Apply(&engines.QueryResult{
+		Columns: queryColumns(res.fields), Rows: rowsToMaps(res), RowCount: int64(len(res.rows)),
+		DurationMs: float64(time.Since(start).Microseconds()) / 1000,
+	}), nil
+}
+
 // RunQueryBounded is the MCP-only read: fetch at most maxRows+1 rows, then
-// close, so a large result never materializes in memory.
+// close, so a large result never materializes in memory. It runs in a READ
+// ONLY transaction on top of the managed account's SELECT-only grants.
 func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQueryInput) (*engines.BoundedQueryResult, error) {
 	start := time.Now()
 	rowLimit := input.MaxRows
 	if rowLimit < 1 {
 		rowLimit = 1
 	}
-	res, err := a.collect(ctx, input.Query, nil, rowLimit+1)
+	res, err := a.collectReadOnly(ctx, input.Query, nil, rowLimit+1, nil)
 	if err != nil {
 		return nil, err
 	}
