@@ -196,8 +196,10 @@ func doInstall(dataDir string) (*Command, error) {
 }
 
 func npmInstallArgs(baseDir string) []string {
-	return []string{"install", "mongosh@" + MongoshVersion, "--save-exact",
-		"--prefix", baseDir, "--no-package-lock", "--silent"}
+	return []string{
+		"install", "mongosh@" + MongoshVersion, "--save-exact",
+		"--prefix", baseDir, "--no-package-lock", "--silent",
+	}
 }
 
 func resolveNpmCommand() (*Command, error) {

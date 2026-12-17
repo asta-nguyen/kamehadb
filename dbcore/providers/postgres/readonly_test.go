@@ -66,11 +66,11 @@ func TestPostgresReadOnlyPathsRefuseWrites(t *testing.T) {
 		}
 	}
 	var last int64
-	if err := pool.QueryRow(ctx, "SELECT last_value FROM " + schema + ".ro_guard_seq").Scan(&last); err != nil || last == 42 {
+	if err := pool.QueryRow(ctx, "SELECT last_value FROM "+schema+".ro_guard_seq").Scan(&last); err != nil || last == 42 {
 		t.Fatalf("sequence moved: %d %v", last, err)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM " + schema + ".ro_guard").Scan(&n); err != nil || n != 0 {
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+schema+".ro_guard").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("rows written: %d %v", n, err)
 	}
 }
