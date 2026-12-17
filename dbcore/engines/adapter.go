@@ -58,6 +58,22 @@ type TableStatser interface {
 type DatabaseSizer interface {
 	GetDatabaseSizes(ctx context.Context, schema *string) ([]DatabaseSize, error)
 }
+
+// SchemaDescriber reads every table of one schema with its columns and
+// indexes in a fixed number of queries, for callers that would otherwise
+// call GetTableColumns and GetTableIndexes once per table. Each description
+// must match what those two methods return for the table.
+type SchemaDescriber interface {
+	DescribeSchema(ctx context.Context, schema string) ([]TableDescription, error)
+}
+
+// TableDescription is one table with its columns and indexes.
+type TableDescription struct {
+	Table   TableInfo
+	Columns []ColumnInfo
+	Indexes []IndexInfo
+}
+
 type SessionLister interface {
 	GetActiveConnections(ctx context.Context) ([]ConnectionInfo, error)
 }
