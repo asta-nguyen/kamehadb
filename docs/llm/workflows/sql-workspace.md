@@ -199,6 +199,7 @@ The recorded FFF test-file search for schema tree and graph component terms foun
 ### State changes
 
 - The edit form holds a proposed value in UI state; the generated update travels the same SQL execution path and profile policy as editor statements.
+- In the table browser and SQL results, structured cell values (objects and arrays) open as compact JSON text. Leaving that text unchanged does not send an update.
 
 ### Side effects
 
@@ -217,7 +218,7 @@ The recorded FFF test-file search for schema tree and graph component terms foun
 
 ### Tests
 
-- apps/desktop/src/lib/table-editability.test.ts covers editability gating for read-only/writable profiles and update-query building.
+- apps/desktop/src/lib/table-editability.test.ts covers editability gating for read-only/writable profiles, update-query building, and formatting structured cell values as JSON.
 
 ### Related
 

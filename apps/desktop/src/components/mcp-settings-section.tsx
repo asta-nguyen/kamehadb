@@ -3,6 +3,15 @@ import { Copy, RefreshCw, RotateCw } from 'lucide-react';
 import { cn } from 'cnfast';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -26,6 +35,12 @@ import {
 
 type Snippet = { label: string; content: string };
 type McpView = 'settings' | 'logs';
+type AccountConfirmation = {
+  title: string;
+  description: string;
+  variant: 'default' | 'destructive';
+  onConfirm: () => void;
+};
 
 // Build the four client configurations with the live endpoint and token so no
 // placeholder ever reaches a client config file.
@@ -120,6 +135,7 @@ export function McpSettingsSection() {
   const [portDraft, setPortDraft] = useState('');
   const [view, setView] = useState<McpView>('settings');
   const [clientLabel, setClientLabel] = useState('');
+  const [accountConfirmation, setAccountConfirmation] = useState<AccountConfirmation | null>(null);
 
   // Keep the editable port in sync with the persisted value without clobbering
   // in-progress typing after an unrelated refetch.
@@ -273,10 +289,14 @@ export function McpSettingsSection() {
                               const cleanupPending =
                                 accountByProfile.get(profile.id)?.state ===
                                 MCP_MANAGED_ACCOUNT_STATE.LOCAL_CLEANUP_PENDING;
-                              const message = cleanupPending
-                                ? `Retry local cleanup for “${profile.database ?? profile.name}”? Its database account is already revoked.`
-                                : `Revoke the managed database account for “${profile.database ?? profile.name}”?`;
-                              if (window.confirm(message)) revokeAccount.mutate(profile.id);
+                              setAccountConfirmation({
+                                title: cleanupPending ? 'Retry cleanup' : 'Revoke account',
+                                description: cleanupPending
+                                  ? `Remove the local account record for “${profile.name}”. Its database account is already revoked.`
+                                  : `Revoke the managed database account for “${profile.name}”. This also disables MCP access for this connection.`,
+                                variant: 'destructive',
+                                onConfirm: () => revokeAccount.mutate(profile.id),
+                              });
                             }}
                             disabled={revokeAccount.isPending}
                           >
@@ -288,16 +308,14 @@ export function McpSettingsSection() {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => {
-                              const database = profile.database ?? 'the selected database';
-                              if (
-                                window.confirm(
-                                  `Create a dedicated read-only account with access to ${database}? KamehaDB will use this profile’s saved credentials only to create and revoke that account.`,
-                                )
-                              ) {
-                                createAccount.mutate(profile.id);
-                              }
-                            }}
+                            onClick={() =>
+                              setAccountConfirmation({
+                                title: 'Create read-only account',
+                                description: `Create a dedicated read-only account for “${profile.name}” with access to “${profile.database}”. KamehaDB will use this profile’s saved credentials only to create and revoke that account.`,
+                                variant: 'default',
+                                onConfirm: () => createAccount.mutate(profile.id),
+                              })
+                            }
                             disabled={createAccount.isPending || !profile.database}
                           >
                             Create read-only account
@@ -420,6 +438,35 @@ export function McpSettingsSection() {
           </div>
         </>
       )}
+      <Dialog
+        open={accountConfirmation !== null}
+        onOpenChange={(open) => {
+          if (!open) setAccountConfirmation(null);
+        }}
+      >
+        <DialogContent showCloseButton={false}>
+          {accountConfirmation && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{accountConfirmation.title}</DialogTitle>
+                <DialogDescription>{accountConfirmation.description}</DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+                <Button
+                  variant={accountConfirmation.variant}
+                  onClick={() => {
+                    setAccountConfirmation(null);
+                    accountConfirmation.onConfirm();
+                  }}
+                >
+                  {accountConfirmation.title}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

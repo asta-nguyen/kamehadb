@@ -20,7 +20,6 @@ export const MAX_PREVIEW_BOOKMARKS = 100;
 export const PREVIEW_STRING_STORAGE_FACTOR = 2;
 export const PREVIEW_HEAP_BYTES_PER_ROW = 128;
 
-export const TOAST_AUTO_HIDE_MS = 5 * 1000;
 export const AUTO_TEST_DEBOUNCE_MS = 500;
 // Native-style overlay bars fade when idle; this is that idle delay. (Why)
 export const SCROLLBAR_AUTO_HIDE_MS = 2 * 1000;

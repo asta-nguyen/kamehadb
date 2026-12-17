@@ -195,6 +195,7 @@ export function RedisQuery({ tab, connectionId }: RedisQueryProps) {
   const [error, setError] = useState<string | null>(null);
 
   const redisCommand = useRedisCommand(connectionId);
+  const runShortcut = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? 'Cmd+Enter' : 'Ctrl+Enter';
 
   const handleCommandChange = useCallback(
     (value: string) => {
@@ -225,7 +226,7 @@ export function RedisQuery({ tab, connectionId }: RedisQueryProps) {
           Run
         </Button>
         <kbd className="inline-flex h-7 items-center rounded border border-border/60 bg-muted/30 px-2 font-mono text-xs text-muted-foreground/50">
-          {redisCommand.isPending ? 'Running...' : 'Ctrl+Enter'}
+          {redisCommand.isPending ? 'Running...' : runShortcut}
         </kbd>
       </div>
 

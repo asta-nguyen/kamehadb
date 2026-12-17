@@ -20,7 +20,7 @@ import { Switch } from '@/components/ui/switch';
 
 import { useCreateConnection, useTestConnection, useUpdateConnection } from '@/hooks/use-connections';
 import { Plus } from 'lucide-react';
-import { TOAST_AUTO_HIDE_MS, AUTO_TEST_DEBOUNCE_MS } from '@/lib/constants';
+import { AUTO_TEST_DEBOUNCE_MS } from '@/lib/constants';
 import { appendFrontendLog } from '@/lib/app-logs';
 import {
   DatabaseTypeGrid,
@@ -74,10 +74,9 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   const createConnection = useCreateConnection();
   const updateConnection = useUpdateConnection();
   const testConnection = useTestConnection();
-  const resetRef = useRef(testConnection.reset);
+  const { mutateAsync: runConnectionTest, reset: resetConnectionTest } = testConnection;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rootCAInputRef = useRef<HTMLInputElement>(null);
-  resetRef.current = testConnection.reset;
 
   const form = useForm<CreateConnectionProfileInput>({
     resolver: zodResolver(
@@ -125,19 +124,15 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   const readOnly = form.watch('readOnly') ?? true;
   const showReadOnly = isSqlKind(kind);
 
-  // Auto-hide test connection result after 5 seconds
+  // Keep feedback while the dialog is open, but don't reopen with an old result.
   useEffect(() => {
-    if (!testConnection.data) return;
-    const timer = setTimeout(() => {
-      resetRef.current();
-    }, TOAST_AUTO_HIDE_MS);
-    return () => clearTimeout(timer);
-  }, [testConnection.data]);
+    if (open === false) resetConnectionTest();
+  }, [open, resetConnectionTest]);
 
   // Auto-fill name and auto-test when SQLite file is selected
   const filePath = form.watch('filePath');
   useEffect(() => {
-    if (kind !== KIND.SQLITE || !filePath) return;
+    if (open === false || kind !== KIND.SQLITE || !filePath) return;
 
     // Auto-fill name from filename if empty
     const name = form.getValues('name');
@@ -153,17 +148,17 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
     // Auto-test connection
     const timer = setTimeout(async () => {
       try {
-        await testConnection.mutateAsync({
+        await runConnectionTest({
           kind: KIND.SQLITE,
           filePath,
           name: 'test',
         });
       } catch {
-        // Ignore auto-test errors
+        // The mutation exposes the error to the dialog.
       }
     }, AUTO_TEST_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [filePath, kind, form, testConnection]);
+  }, [filePath, kind, form, open, runConnectionTest]);
 
   const handleUrlChange = useCallback(
     (value: string) => {
@@ -188,15 +183,12 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   async function handleTest() {
     const values = form.getValues();
     try {
-      const result = await testConnection.mutateAsync(values);
+      const result = await runConnectionTest(values);
       if (result.success) {
         toastSuccess('Connection successful!');
-      } else {
-        toastError(result.message || 'Connection failed');
       }
     } catch (err) {
       const message = safeErrorMessage(err, 'Connection failed');
-      toastError(message);
       void appendFrontendLog({
         level: 'error',
         scope: 'connection-dialog.test',
@@ -319,9 +311,8 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
             <DialogActions
               isEditing={isEditing}
               isTesting={testConnection.isPending}
-              testMessage={testConnection.data?.message}
-              testSuccess={testConnection.data?.success}
-              testServerVersion={testConnection.data?.serverVersion}
+              testResult={testConnection.data}
+              testError={testConnection.error}
               isSaving={createConnection.isPending || updateConnection.isPending}
               onCancel={() => onOpenChange?.(false)}
               onTest={handleTest}
