@@ -2,6 +2,8 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
@@ -47,5 +49,44 @@ func TestReadOnlyPathsRefuseWrites(t *testing.T) {
 	res, err := a.RunQueryReadOnly(ctx, engines.RunQueryInput{Query: `SELECT v FROM ro_guard`})
 	if err != nil || res.RowCount != 1 {
 		t.Fatalf("read failed: %v %+v", err, res)
+	}
+}
+
+// The read-only handle must open relative paths and names with URI
+// characters, which a file:// URL would misread as a host or a query.
+func TestReadOnlyOpensUnusualPaths(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, name := range []string{"rel.db", "with space #1 %20.db"} {
+		db, err := sql.Open("sqlite", filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (7)"); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		a, err := NewMCP(name)
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		res, err := a.RunQueryBounded(context.Background(), engines.BoundedQueryInput{Query: "SELECT v FROM t", MaxRows: 1})
+		a.Close()
+		if err != nil || len(res.Rows) != 1 {
+			t.Fatalf("%q: read failed: %v", name, err)
+		}
+	}
+}
+
+func TestURIPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/abs/x.db":     "/abs/x.db",
+		"rel/x.db":      "rel/x.db",
+		"C:/Users/x.db": "/C:/Users/x.db",
+		"/a#b?c%d.db":   "/a%23b%3Fc%25d.db",
+	} {
+		if got := uriPath(in); got != want {
+			t.Errorf("uriPath(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

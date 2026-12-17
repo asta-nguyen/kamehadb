@@ -8,7 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -72,8 +72,19 @@ func NewMCP(filePath string) (*Adapter, error) {
 // PRAGMA query_only on every connection it opens, so a reconnect cannot drop
 // the guard. query_only also covers temp and attached databases.
 func readOnlyDSN(path string) string {
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=query_only(1)"}
-	return uri.String()
+	return "file:" + uriPath(path) + "?mode=ro&_pragma=query_only(1)"
+}
+
+// uriPath turns a filesystem path into the path part of a SQLite file: URI.
+// A relative path stays relative, and a Windows drive path gets the leading
+// slash SQLite expects (file:/C:/data.db). Only the characters that would end
+// the path or start an escape are percent-encoded.
+func uriPath(path string) string {
+	p := filepath.ToSlash(path)
+	if len(p) >= 2 && p[1] == ':' {
+		p = "/" + p
+	}
+	return strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(p)
 }
 
 // openReadOnly opens a separate single-connection handle that SQLite itself

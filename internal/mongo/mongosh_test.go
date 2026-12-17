@@ -1,6 +1,9 @@
 package mongo
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -24,9 +27,31 @@ func TestShellLaunchKeepsPasswordOutOfArgs(t *testing.T) {
 	}
 }
 
+// With no connection string the shell must not connect anywhere, since
+// mongosh alone would try a local default deployment.
 func TestShellLaunchEmptyConnection(t *testing.T) {
-	if args, env := ShellLaunch(""); args != nil || env != nil {
+	args, env := ShellLaunch("")
+	if strings.Join(args, " ") != "--nodb --shell" || env != nil {
 		t.Fatalf("empty connection string: args=%q env=%q", args, env)
+	}
+}
+
+// A bundled copy installed before the pin reports another version, so it is
+// upgraded instead of being reused as is.
+func TestBundledVersion(t *testing.T) {
+	dataDir := t.TempDir()
+	if v := bundledVersion(dataDir); v != "" {
+		t.Fatalf("missing install reported %q", v)
+	}
+	pkgDir := filepath.Join(bundledInstallDir(dataDir), "node_modules", "mongosh")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"name":"mongosh","version":"2.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v := bundledVersion(dataDir); v != "2.0.0" || v == MongoshVersion {
+		t.Fatalf("bundled version = %q", v)
 	}
 }
 
@@ -41,7 +66,7 @@ func TestNpmInstallIsPinned(t *testing.T) {
 			t.Fatalf("unpinned package spec in %q", args)
 		}
 	}
-	if strings.Count(MongoshVersion, ".") != 2 || strings.ContainsAny(MongoshVersion, "^~*x") {
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(MongoshVersion) {
 		t.Fatalf("MongoshVersion %q is not an exact version", MongoshVersion)
 	}
 }

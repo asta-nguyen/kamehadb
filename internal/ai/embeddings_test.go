@@ -228,3 +228,27 @@ func TestSearchRelevantSchemaStaysInSpace(t *testing.T) {
 		t.Fatalf("local search: %+v err=%v", hits, err)
 	}
 }
+
+// A cancelled run must not be mistaken for a remote failure and move the
+// connection to the local space.
+func TestBuildSchemaIndexCancelKeepsSpace(t *testing.T) {
+	s := openStore(t)
+	f := &fakeEmbedServer{dims: 8}
+	srv := f.start(t)
+	cfg := ProviderConfig{Enabled: true, Model: "gpt-4o", BaseURL: srv.URL, APIKey: "k"}
+	a := &fakeAdapter{tables: []string{"users"}}
+	if _, err := BuildSchemaIndex(context.Background(), s, a, "conn-a", "openai", cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	a.tables = append(a.tables, "orders")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := BuildSchemaIndex(ctx, s, a, "conn-a", "openai", cfg, false); err == nil {
+		t.Fatal("cancelled index reported success")
+	}
+	for id, d := range vectorDims(t, s, "conn-a") {
+		if d != 8 {
+			t.Fatalf("%s moved to %d dims after a cancelled run", id, d)
+		}
+	}
+}

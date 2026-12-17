@@ -111,7 +111,8 @@ func TestGenerateMigrationPerDialect(t *testing.T) {
 				"ALTER TABLE `app`.`users` ADD COLUMN `email` varchar(255);",
 				"ALTER TABLE `app`.`users` DROP INDEX IF EXISTS `ix_old`;",
 				"-- Add data-skipping index `ix_email`",
-				") ENGINE = MergeTree\nORDER BY (`a`, `b`);",
+				"-- Review: the snapshot has no ENGINE, PARTITION BY or ORDER BY for `app`.`logs`",
+				"-- ) ENGINE = MergeTree\n-- ORDER BY (`a`, `b`);",
 			},
 			notWant: []string{`"`, "NOT NULL", "PRIMARY KEY", "CREATE UNIQUE INDEX"},
 		},
@@ -129,6 +130,7 @@ func TestGenerateMigrationPerDialect(t *testing.T) {
 			dialect: DialectDuckDB,
 			want: []string{
 				`ALTER TABLE "app"."users" ALTER COLUMN "score" TYPE bigint;`,
+				`ALTER TABLE "app"."users" ALTER COLUMN "score" SET NOT NULL;`,
 				`ALTER TABLE "app"."users" ALTER COLUMN "score" SET DEFAULT 1;`,
 				`DROP INDEX IF EXISTS "app"."ix_old";`,
 			},
@@ -186,5 +188,39 @@ func TestQuoteIdentEscaping(t *testing.T) {
 	}
 	if got := quoteIdent(DialectMySQL, "a`b"); got != "`a``b`" {
 		t.Errorf("mysql backtick escape: %s", got)
+	}
+}
+
+// SQL Server and Oracle snapshots keep the bare type name. DDL built from it
+// would shrink or reject the column, so it is left as a comment to review.
+func TestGenerateMigrationCommentsOutTypesWithoutLength(t *testing.T) {
+	before := &SnapshotRecord{ID: "a", CapturedAt: "t1", Tables: []TableSnapshot{{
+		ID: "app.users", Name: "users", Schema: "app",
+		Columns: []ColumnSnapshot{{Name: "id", Type: "int"}, {Name: "name", Type: "int"}},
+	}}}
+	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
+		{
+			ID: "app.users", Name: "users", Schema: "app",
+			Columns: []ColumnSnapshot{{Name: "id", Type: "int"}, {Name: "name", Type: "nvarchar"}, {Name: "note", Type: "varchar2"}},
+		},
+		{ID: "app.tags", Name: "tags", Schema: "app", Columns: []ColumnSnapshot{{Name: "label", Type: "VARCHAR2"}}},
+	}}
+	diff := CompareSnapshots(before, after)
+	for dialect, runnable := range map[string][]string{
+		DialectSQLServer: {"ALTER TABLE [app].[users] ALTER COLUMN [name] nvarchar"},
+		DialectOracle:    {`ALTER TABLE "app"."users" ADD ("note" varchar2 NOT NULL)`, `CREATE TABLE "app"."tags"`},
+	} {
+		sql := strings.Join(GenerateMigration(diff, dialect).Statements, "\n")
+		for _, stmt := range runnable {
+			if strings.Contains(sql, "\n"+stmt) {
+				t.Errorf("%s: %q is runnable:\n%s", dialect, stmt, sql)
+			}
+			if !strings.Contains(sql, "-- "+stmt) {
+				t.Errorf("%s: %q not kept as a comment:\n%s", dialect, stmt, sql)
+			}
+		}
+		if !strings.Contains(sql, "-- Review: the snapshot has no length or precision") {
+			t.Errorf("%s: missing review note:\n%s", dialect, sql)
+		}
 	}
 }

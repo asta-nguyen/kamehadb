@@ -30,7 +30,8 @@ func TestPostgresReadOnlyPathsRefuseWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	// Registered before the schema drop, so the drop runs first.
+	t.Cleanup(pool.Close)
 	// Temp objects are writable even in a READ ONLY transaction, so the
 	// fixture uses a short-lived real schema and drops it afterwards.
 	schema := fmt.Sprintf("kamehadb_ro_test_%d", time.Now().UnixNano())

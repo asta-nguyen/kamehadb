@@ -374,6 +374,11 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 		texts[i] = it.enriched
 	}
 	vectors, tag := embedTexts(ctx, provider, config, texts)
+	if err := ctx.Err(); err != nil {
+		// A cancelled or timed-out run is not a remote failure; keep the
+		// stored space as it is.
+		return 0, err
+	}
 	if tag != target {
 		// Remote embedding failed: move the whole connection to the local
 		// space, including tables whose remote vectors were still current.

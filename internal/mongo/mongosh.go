@@ -1,6 +1,7 @@
 package mongo
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 )
 
 // Port of lib/mongosh.ts — resolve a local mongosh, else a bundled install
@@ -30,7 +33,9 @@ const ShellURIEnv = "KAMEHADB_MONGO_URI"
 // connects from the environment, then stays interactive (--shell).
 func ShellLaunch(connStr string) (args, env []string) {
 	if connStr == "" {
-		return nil, nil
+		// No connection string: open the shell without connecting, rather
+		// than letting mongosh fall back to a local default deployment.
+		return []string{"--nodb", "--shell"}, nil
 	}
 	return []string{"--nodb", "--shell", "--eval", "void (db = connect(process.env." + ShellURIEnv + "))"},
 		[]string{ShellURIEnv + "=" + connStr}
@@ -64,10 +69,34 @@ func ResolveMongosh(dataDir string) (*Command, error) {
 	if cmd := findMongoshOnPath(); cmd != nil {
 		return cmd, nil
 	}
-	if cmd := findBundledMongosh(dataDir); cmd != nil {
-		return cmd, nil
+	bundled := findBundledMongosh(dataDir)
+	if bundled != nil && bundledVersion(dataDir) == MongoshVersion {
+		return bundled, nil
 	}
-	return installBundledMongosh(dataDir)
+	cmd, err := installBundledMongosh(dataDir)
+	if err != nil && bundled != nil {
+		// Keep an older bundled copy usable when the upgrade cannot run,
+		// for example offline.
+		logs.Warn("mongosh", "could not install mongosh "+MongoshVersion+"; using the bundled copy already installed: "+err.Error())
+		return bundled, nil
+	}
+	return cmd, err
+}
+
+// bundledVersion reads the version of the bundled mongosh package, or ""
+// when it cannot be read, so installs made before the pin are upgraded.
+func bundledVersion(dataDir string) string {
+	raw, err := os.ReadFile(filepath.Join(bundledInstallDir(dataDir), "node_modules", "mongosh", "package.json"))
+	if err != nil {
+		return ""
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(raw, &pkg) != nil {
+		return ""
+	}
+	return pkg.Version
 }
 
 func executable(path string) bool {

@@ -168,17 +168,52 @@ func buildDropTable(dialect, tableID string) string {
 	return fmt.Sprintf("DROP TABLE IF EXISTS %s;", quoteTableID(dialect, tableID))
 }
 
+// lengthTypes lists types that need a length or precision. SQL Server and
+// Oracle snapshots store the bare DATA_TYPE, and running DDL with it would
+// shrink the column (nvarchar means nvarchar(1)) or fail.
+var lengthTypes = map[string]map[string]bool{
+	DialectSQLServer: {
+		"char": true, "varchar": true, "nchar": true, "nvarchar": true,
+		"binary": true, "varbinary": true, "decimal": true, "numeric": true,
+	},
+	DialectOracle: {"char": true, "nchar": true, "varchar2": true, "nvarchar2": true, "raw": true},
+}
+
+func incompleteType(dialect, typ string) bool {
+	t := strings.ToLower(strings.TrimSpace(typ))
+	return lengthTypes[dialect][t] && !strings.Contains(t, "(")
+}
+
+// commentOut keeps a statement for review without letting it run.
+func commentOut(reason, stmt string) string {
+	lines := strings.Split(stmt, "\n")
+	for i := range lines {
+		lines[i] = "-- " + lines[i]
+	}
+	return "-- " + reason + "\n" + strings.Join(lines, "\n")
+}
+
+func incompleteTypeNote(dialect, column, typ string) string {
+	return fmt.Sprintf("Review: the snapshot has no length or precision for %s (%s); write the full type, then run:",
+		quoteIdent(dialect, column), typ)
+}
+
 func buildAddColumn(dialect, tableID string, c *ColumnSnapshot) string {
 	table := quoteTableID(dialect, tableID)
 	def := formatColumnDefinition(dialect, c, false)
+	var stmt string
 	switch dialect {
 	case DialectSQLServer:
-		return fmt.Sprintf("ALTER TABLE %s ADD %s;", table, def)
+		stmt = fmt.Sprintf("ALTER TABLE %s ADD %s;", table, def)
 	case DialectOracle:
-		return fmt.Sprintf("ALTER TABLE %s ADD (%s);", table, def)
+		stmt = fmt.Sprintf("ALTER TABLE %s ADD (%s);", table, def)
 	default:
-		return fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;", table, def)
+		stmt = fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;", table, def)
 	}
+	if incompleteType(dialect, c.Type) {
+		return commentOut(incompleteTypeNote(dialect, c.Name, c.Type), stmt)
+	}
+	return stmt
 }
 
 func reviewPKComment(dialect, tableID, column string) string {
@@ -208,8 +243,8 @@ func buildColumnAlter(dialect, tableID string, cd ColumnDiff) []string {
 		// and default in one statement.
 		if fields["type"] || fields["nullable"] {
 			out = append(out,
-				fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s;", table, formatColumnDefinition(dialect, after, false)),
-				"-- MODIFY COLUMN restates the full column: re-add AUTO_INCREMENT, charset or comment if the column had them.")
+				"-- MODIFY COLUMN restates the full column: add AUTO_INCREMENT, charset or comment below before running if the column has them.",
+				fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s;", table, formatColumnDefinition(dialect, after, false)))
 		} else if fields["default"] {
 			out = append(out, setDefaultANSI(table, col, after.Default))
 		}
@@ -219,7 +254,11 @@ func buildColumnAlter(dialect, tableID string, cd ColumnDiff) []string {
 			if !after.Nullable {
 				null = "NOT NULL"
 			}
-			out = append(out, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s %s;", table, col, after.Type, null))
+			stmt := fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s %s;", table, col, after.Type, null)
+			if incompleteType(dialect, after.Type) {
+				stmt = commentOut(incompleteTypeNote(dialect, cd.ColumnName, after.Type), stmt)
+			}
+			out = append(out, stmt)
 		}
 		if fields["default"] {
 			if cd.Before != nil && cd.Before.Default != nil {
@@ -231,7 +270,11 @@ func buildColumnAlter(dialect, tableID string, cd ColumnDiff) []string {
 		}
 	case DialectOracle:
 		if fields["type"] {
-			out = append(out, fmt.Sprintf("ALTER TABLE %s MODIFY (%s %s);", table, col, after.Type))
+			stmt := fmt.Sprintf("ALTER TABLE %s MODIFY (%s %s);", table, col, after.Type)
+			if incompleteType(dialect, after.Type) {
+				stmt = commentOut(incompleteTypeNote(dialect, cd.ColumnName, after.Type), stmt)
+			}
+			out = append(out, stmt)
 		}
 		if fields["nullable"] {
 			null := "NULL"
@@ -336,13 +379,22 @@ func buildCreateTable(dialect string, td TableDiff) string {
 		if len(pkCols) > 0 {
 			orderBy = "(" + formatColumns(dialect, pkCols) + ")"
 		}
-		return create + "\n) ENGINE = MergeTree\nORDER BY " + orderBy + ";\n-- Review ENGINE and ORDER BY for " +
-			quoteTableID(dialect, td.TableID) + "."
+		// The snapshot does not record the engine, partitioning or sorting
+		// key, so the guess below must not run unreviewed.
+		return commentOut("Review: the snapshot has no ENGINE, PARTITION BY or ORDER BY for "+
+			quoteTableID(dialect, td.TableID)+"; set them, then run:",
+			create+"\n) ENGINE = MergeTree\nORDER BY "+orderBy+";")
 	}
 	if hasCompositePK {
 		create += ",\n  PRIMARY KEY (" + formatColumns(dialect, pkCols) + ")"
 	}
-	return create + "\n);"
+	create += "\n);"
+	for _, c := range td.Table.Columns {
+		if incompleteType(dialect, c.Type) {
+			return commentOut(incompleteTypeNote(dialect, c.Name, c.Type), create)
+		}
+	}
+	return create
 }
 
 // GenerateMigration ports generateMigrationFromDiff, writing DDL in the
