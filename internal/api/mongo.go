@@ -329,8 +329,9 @@ func (s *MongoService) StartMongoShell(connectionID string, cols, rows int) (map
 	if err != nil {
 		return nil, err
 	}
-	args := append(append([]string{}, cmd.ArgsPrefix...), connStr)
-	id, err := s.term.Spawn(cmd.Program, args, uint16(cols), uint16(rows), nil)
+	shellArgs, shellEnv := appmongo.ShellLaunch(connStr)
+	args := append(append([]string{}, cmd.ArgsPrefix...), shellArgs...)
+	id, err := s.term.Spawn(cmd.Program, args, uint16(cols), uint16(rows), shellEnv)
 	if err != nil {
 		return nil, fmt.Errorf("mongosh failed to start: %w", err)
 	}

@@ -15,6 +15,27 @@ import (
 
 const mongoshInstallDirName = "tools/mongosh"
 
+// MongoshVersion is the exact mongosh release installed when none is found
+// locally. Bump it deliberately; an unpinned install would run whatever npm
+// serves at that moment.
+const MongoshVersion = "2.14.4"
+
+// ShellURIEnv carries the connection string to mongosh. Process arguments are
+// readable by every local user (ps, /proc/<pid>/cmdline); the environment is
+// readable only by the same user, so the password stays out of argv.
+const ShellURIEnv = "KAMEHADB_MONGO_URI"
+
+// ShellLaunch returns the mongosh arguments and extra environment for an
+// interactive shell on connStr. mongosh starts without a connection and
+// connects from the environment, then stays interactive (--shell).
+func ShellLaunch(connStr string) (args, env []string) {
+	if connStr == "" {
+		return nil, nil
+	}
+	return []string{"--nodb", "--shell", "--eval", "void (db = connect(process.env." + ShellURIEnv + "))"},
+		[]string{ShellURIEnv + "=" + connStr}
+}
+
 var exeSuffixes = []string{""}
 
 func init() {
@@ -161,8 +182,7 @@ func doInstall(dataDir string) (*Command, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mongosh is not installed and automatic install failed: %w", err)
 	}
-	args := append(append([]string{}, npm.ArgsPrefix...),
-		"install", "mongosh", "--prefix", baseDir, "--no-package-lock", "--silent")
+	args := append(append([]string{}, npm.ArgsPrefix...), npmInstallArgs(baseDir)...)
 	cmd := exec.Command(npm.Program, args...)
 	cmd.Env = append(os.Environ(), "npm_config_cache="+filepath.Join(baseDir, ".npm-cache"))
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -173,6 +193,11 @@ func doInstall(dataDir string) (*Command, error) {
 		return nil, fmt.Errorf("mongosh installed, but the binary could not be located")
 	}
 	return installed, nil
+}
+
+func npmInstallArgs(baseDir string) []string {
+	return []string{"install", "mongosh@" + MongoshVersion, "--save-exact",
+		"--prefix", baseDir, "--no-package-lock", "--silent"}
 }
 
 func resolveNpmCommand() (*Command, error) {
