@@ -27,6 +27,28 @@
 - **Embedded mongosh terminal** — interactive mongosh session with full PTY, ANSI colors, resize, and persistence across tab navigation
 - **Connection URL** — paste `postgresql://`, `mysql://`, `redis://`, etc. to auto-fill connection fields
 
+## Install
+
+macOS (Apple Silicon and Intel) and Linux (x86_64):
+
+```sh
+curl -fsSL https://github.com/asta-nguyen/kamehadb/releases/latest/download/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/asta-nguyen/kamehadb/releases/latest/download/install.ps1 | iex
+```
+
+The script downloads the latest release, checks its sha256 (and, on macOS, its signature), and installs it. Run it again to update.
+
+- **macOS:** installs `KamehaDB.app` in `~/Applications`. The app is signed ad hoc (free, no Apple Developer account). A file that `curl` downloads is not quarantined, so Gatekeeper opens it without a prompt; a DMG downloaded in a browser still needs the steps in [macOS Gatekeeper](#macos-gatekeeper).
+- **Linux:** installs the app in `~/.local/share/kamehadb`, the `kamehadb` command in `~/.local/bin`, and a launcher entry. It needs GTK 3 and WebKit2GTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0` on Debian/Ubuntu, `sudo dnf install webkit2gtk4.1` on Fedora).
+- **Windows:** installs the app in `%LOCALAPPDATA%\KamehaDB\app`, adds `kamehadb` to your user PATH, a Start-menu shortcut and, on the first install, a Desktop shortcut. The app is unsigned, so SmartScreen may warn the first time; choose **More info → Run anyway**. It needs the Microsoft Edge WebView2 Runtime, which Windows 11 and current Windows 10 already have.
+
+The [releases page](https://github.com/asta-nguyen/kamehadb/releases/latest) also has the DMG, DEB, RPM, AppImage, MSI and NSIS installer.
+
 ## Quick Start
 
 ```bash
@@ -129,9 +151,11 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, project conventi
 
 ## macOS Gatekeeper
 
-Unsigned macOS builds can still be used for local testing, but Gatekeeper may show messages such as `"KamehaDB" is damaged and can't be opened` or `"KamehaDB" cannot be opened because Apple cannot check it for malicious software`.
+The [install command](#install) avoids this section: it downloads the app with `curl`, which does not quarantine it.
 
-If you only need to test the app on your own Mac, try one of these:
+The macOS app is signed ad hoc, not notarized, so a copy downloaded in a browser (the DMG or the zip) is quarantined and Gatekeeper may show messages such as `"KamehaDB" is damaged and can't be opened` or `"KamehaDB" cannot be opened because Apple cannot check it for malicious software`.
+
+To open such a copy, try one of these:
 
 1. Right-click `KamehaDB.app`, choose `Open`, then confirm.
 2. Remove the quarantine attribute after copying the app to `Applications`:
