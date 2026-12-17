@@ -88,14 +88,14 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := s.migrate(); err != nil {
-		db.Close()
+		s.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	// The database file only exists after the first write, so tighten its mode
 	// after migration has created it. (Why)
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(path, 0o600); err != nil {
-			db.Close()
+			s.Close()
 			return nil, err
 		}
 	}

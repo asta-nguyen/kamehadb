@@ -346,8 +346,9 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 				}
 				if ddl == "" {
 					// Search hits depend on the question, so they are never
-					// cached; only the full schema is. (Why)
-					if latestUserMsg != "" {
+					// cached; only the full schema is. The index is searched only
+					// once a build in this run has caught up with the schema. (Why)
+					if latestUserMsg != "" && s.index.ready(input.ConnectionID, providerName) {
 						hits, err := ai.SearchRelevantSchema(ctx, s.st, input.ConnectionID, latestUserMsg, providerName, ai.ProviderConfig(config), 5)
 						if err == nil && len(hits) > 0 {
 							var parts []string

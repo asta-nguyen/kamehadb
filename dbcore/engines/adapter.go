@@ -62,7 +62,9 @@ type DatabaseSizer interface {
 // SchemaDescriber reads every table of one schema with its columns and
 // indexes in a fixed number of queries, for callers that would otherwise
 // call GetTableColumns and GetTableIndexes once per table. Each description
-// must match what those two methods return for the table.
+// should hold what those two methods return for the table; an adapter may
+// read foreign keys more precisely (Postgres pairs each column of a
+// composite foreign key with its own referenced column).
 type SchemaDescriber interface {
 	DescribeSchema(ctx context.Context, schema string) ([]TableDescription, error)
 }

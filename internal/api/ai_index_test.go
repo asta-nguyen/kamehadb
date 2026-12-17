@@ -139,3 +139,55 @@ func TestSchemaIndexerFailureWaits(t *testing.T) {
 		t.Fatal("builder called without an adapter")
 	}
 }
+
+// Chats search the stored index only after a build in this run caught up
+// with the last schema refresh, for the same provider.
+func TestSchemaIndexerReady(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	b := &recordedBuilds{release: make(chan struct{}, 4)}
+	x := newTestIndexer(indexLookup{}, b, &now)
+
+	if x.ready("c1", "openai") {
+		t.Fatal("ready before any build in this run")
+	}
+	x.ensure("c1", "openai", ai.ProviderConfig{})
+	if x.ready("c1", "openai") {
+		t.Fatal("ready while the first build runs")
+	}
+	b.release <- struct{}{}
+	x.wait()
+	if !x.ready("c1", "openai") {
+		t.Fatal("not ready after a successful build")
+	}
+	if x.ready("c1", "gemini") {
+		t.Fatal("ready for another provider's embedding space")
+	}
+
+	// A schema refresh makes the stored index untrusted until a build that
+	// started after it finishes, including during that build.
+	x.invalidate("c1")
+	if x.ready("c1", "openai") {
+		t.Fatal("ready after the schema was refreshed")
+	}
+	x.ensure("c1", "openai", ai.ProviderConfig{})
+	x.invalidate("c1") // refreshed again while the rebuild runs
+	b.release <- struct{}{}
+	x.wait()
+	if x.ready("c1", "openai") {
+		t.Fatal("ready from a build that started before the last refresh")
+	}
+	x.ensure("c1", "openai", ai.ProviderConfig{})
+	b.release <- struct{}{}
+	x.wait()
+	if !x.ready("c1", "openai") {
+		t.Fatal("not ready after catching up")
+	}
+
+	// A failed build leaves the index untrusted.
+	f := newTestIndexer(indexLookup{err: errors.New("connection refused")}, &recordedBuilds{}, &now)
+	f.ensure("c1", "openai", ai.ProviderConfig{})
+	f.wait()
+	if f.ready("c1", "openai") {
+		t.Fatal("ready after a failed build")
+	}
+}

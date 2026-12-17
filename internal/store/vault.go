@@ -105,8 +105,11 @@ var mcpKeyMu sync.Mutex
 // while its store is open. Every secret decrypt needs the key, and a keychain
 // read starts /usr/bin/security on macOS or a D-Bus call on Linux, so reading
 // it once turns ListProfiles and the health loop from one keychain read per
-// secret into none. Failures are not cached: a locked keychain is tried again
-// on the next call. Store.Close drops the entry. (Why)
+// secret into none. Only a key held by the keychain is cached: after a
+// failure, or a key read from the legacy file because the keychain was
+// unavailable, the next call tries the keychain again, so a keychain that
+// unlocks later still receives the file key and the file is removed.
+// Store.Close drops the entry. (Why)
 var mcpKeyCache = map[string][]byte{}
 
 // mcpKeyAccount is the keychain account for a metadata DB path: absolute, so a
@@ -138,23 +141,26 @@ func readMCPKey(dbPath string, allowCreate bool) ([]byte, error) {
 	if key, ok := mcpKeyCache[account]; ok {
 		return key, nil
 	}
-	key, err := resolveMCPKey(dbPath, account, allowCreate)
+	key, inKeychain, err := resolveMCPKey(dbPath, account, allowCreate)
 	if err != nil {
 		return nil, err
 	}
-	mcpKeyCache[account] = key
+	if inKeychain {
+		mcpKeyCache[account] = key
+	}
 	return key, nil
 }
 
-// resolveMCPKey reads, migrates or creates the key; mcpKeyMu must be held.
-func resolveMCPKey(dbPath, account string, allowCreate bool) ([]byte, error) {
+// resolveMCPKey reads, migrates or creates the key and reports whether the
+// keychain holds it; mcpKeyMu must be held.
+func resolveMCPKey(dbPath, account string, allowCreate bool) ([]byte, bool, error) {
 	enc, kerr := keyringGet(mcpKeyringService, account)
 	if kerr == nil {
 		key, err := base64.StdEncoding.DecodeString(enc)
 		if err != nil || len(key) != mcpKeyBytes {
-			return nil, errMCPKeyInvalid
+			return nil, false, errMCPKeyInvalid
 		}
-		return key, nil
+		return key, true, nil
 	}
 	// Only ErrNotFound proves the keychain works and holds no key. Any other
 	// error (locked, no dbus) means "unknown": never write to it, or a key that
@@ -168,37 +174,38 @@ func resolveMCPKey(dbPath, account string, allowCreate bool) ([]byte, error) {
 	key, err := os.ReadFile(keyPath)
 	if err == nil {
 		if len(key) != mcpKeyBytes {
-			return nil, errMCPKeyInvalid
+			return nil, false, errMCPKeyInvalid
 		}
 		// Migrate: remove the file only after the keychain accepted the key.
 		if save(key) {
 			os.Remove(keyPath)
+			return key, true, nil
 		}
-		return key, nil
+		return key, false, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) || !allowCreate {
-		return nil, errMCPKeyUnavailable
+		return nil, false, errMCPKeyUnavailable
 	}
 	newKey := make([]byte, mcpKeyBytes)
 	if _, err := rand.Read(newKey); err != nil {
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
 	if save(newKey) {
-		return newKey, nil
+		return newKey, true, nil
 	}
 	logs.Warn("store", "OS keychain unavailable; MCP credential key kept in "+keyPath)
 	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
 	if _, err := f.Write(newKey); err != nil {
 		f.Close()
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
 	if err := f.Close(); err != nil {
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
-	return newKey, nil
+	return newKey, false, nil
 }
 
 func mcpAAD(profileID, accountRef string) []byte {

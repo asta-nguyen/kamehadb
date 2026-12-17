@@ -331,8 +331,8 @@ func embedTexts(ctx context.Context, provider string, config ProviderConfig, tex
 // of (re)embedded tables. Unchanged tables are skipped by hash, orphaned rows
 // are pruned, and all of a connection's vectors stay in one embedding space.
 // Schema metadata is read with describeSchemas (a few queries per schema on
-// adapters that support it), and all writes of a run commit in one
-// transaction.
+// adapters that support it). New and changed rows commit in one
+// transaction; orphan pruning commits in its own transaction afterwards.
 func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAdapter, connectionID, provider string, config ProviderConfig, force bool) (int, error) {
 	tables, err := describeSchemas(ctx, adapter)
 	if err != nil {

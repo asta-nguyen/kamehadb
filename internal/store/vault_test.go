@@ -328,3 +328,33 @@ func TestVaultKeyReadOnceWhileStoreOpen(t *testing.T) {
 	}
 	forgetMCPKey(path)
 }
+
+// A key read from the legacy file while the keychain is locked is not cached,
+// so once the keychain unlocks the next read still moves the key into it and
+// removes the file.
+func TestLegacyKeyMigratesAfterKeychainUnlocks(t *testing.T) {
+	mem := withMemoryKeyring(t)
+	dbPath := filepath.Join(t.TempDir(), "meta.db")
+	writeFixtureKey(t, dbPath)
+	t.Cleanup(func() { forgetMCPKey(dbPath) })
+
+	unlocked := keyringGet
+	keyringGet = func(string, string) (string, error) { return "", errors.New("keychain locked") }
+	if _, err := decryptMCPCredential(dbPath, fixtureProfileID, fixtureAccount, fixtureStored); err != nil {
+		t.Fatalf("decrypt while locked: %v", err)
+	}
+	if _, err := os.Stat(dbPath + ".mcp.key"); err != nil {
+		t.Fatal("key file removed while the keychain was locked")
+	}
+
+	keyringGet = unlocked
+	if _, err := decryptMCPCredential(dbPath, fixtureProfileID, fixtureAccount, fixtureStored); err != nil {
+		t.Fatalf("decrypt after unlock: %v", err)
+	}
+	if _, ok := mem[mcpKeyAccount(dbPath)]; !ok {
+		t.Error("key not moved into keychain after unlock")
+	}
+	if _, err := os.Stat(dbPath + ".mcp.key"); err == nil {
+		t.Error("legacy key file kept after the keychain unlocked")
+	}
+}

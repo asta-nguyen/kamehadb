@@ -52,13 +52,7 @@ const pgCatalogColumnsSQL = `SELECT
 		THEN pg_catalog.format_type(a.atttypid, a.atttypmod)
 	END AS vector_type,
 	CASE WHEN t.typname = 'vector'
-		THEN COALESCE(
-			NULLIF(
-				REGEXP_REPLACE(pg_catalog.format_type(a.atttypid, a.atttypmod), '^vector\(([0-9]+)\)$', '\1'),
-				'vector'
-			)::int,
-			a.atttypmod
-		)
+		THEN a.atttypmod
 	END AS vector_dimensions
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -122,7 +116,7 @@ var (
 	JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
 	JOIN pg_catalog.pg_am am ON am.oid = i.relam
 	WHERE n.nspname = $1
-	ORDER BY t.relname, i.relname, a.attnum`
+	ORDER BY t.relname, i.relname, array_position(ix.indkey::int2[], a.attnum)`
 )
 
 // catalogColumn converts one pgCatalogColumnsSQL row. withVector reports
@@ -175,8 +169,13 @@ func (a *Adapter) GetCompletions(ctx context.Context, schema *string) ([]engines
 // DescribeSchema returns every table and view that ListTables lists for one
 // schema, each with its columns and indexes, in three queries in total
 // instead of two per table. Columns and indexes match GetTableColumns and
-// GetTableIndexes.
+// GetTableIndexes, except that each column of a composite foreign key is
+// paired with its own referenced column. An empty schema means public, as in
+// ListTables.
 func (a *Adapter) DescribeSchema(ctx context.Context, schema string) ([]engines.TableDescription, error) {
+	if schema == "" {
+		schema = "public"
+	}
 	tables, err := a.ListTables(ctx, &schema)
 	if err != nil {
 		return nil, err

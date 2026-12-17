@@ -488,13 +488,7 @@ func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engine
 		fk.ref_table, fk.ref_column, fk.ref_table_schema,
 		pt.typname = 'vector' as is_vector,
 		CASE WHEN pt.typname = 'vector'
-			THEN COALESCE(
-				NULLIF(
-					REGEXP_REPLACE(pg_catalog.format_type(pa.atttypid, pa.atttypmod), '^vector\(([0-9]+)\)$', '\1'),
-					'vector'
-				)::int,
-				pa.atttypmod
-			)
+			THEN pa.atttypmod
 			ELSE NULL
 		END as vector_dimensions
 	FROM information_schema.columns c
@@ -575,7 +569,7 @@ func (a *Adapter) GetTableIndexes(ctx context.Context, tableID string) ([]engine
 	JOIN pg_namespace n ON n.oid = t.relnamespace
 	JOIN pg_am am ON am.oid = i.relam
 	WHERE n.nspname = $1 AND t.relname = $2
-	ORDER BY i.relname, a.attnum`
+	ORDER BY i.relname, array_position(ix.indkey::int2[], a.attnum)`
 	res, err := a.collect(ctx, sql, []any{schema, table}, 0)
 	if err != nil {
 		return nil, err
@@ -976,10 +970,7 @@ func DetectPgVectorCapability(ctx context.Context, cp engines.ConnProfile) (*PgV
 		  n.nspname AS table_schema,
 		  c.relname AS table_name,
 		  a.attname AS column_name,
-		  COALESCE(
-		    NULLIF(REGEXP_REPLACE(pg_catalog.format_type(a.atttypid, a.atttypmod), '^vector\(([0-9]+)\)$', '\1'), 'vector')::int,
-		    a.atttypmod
-		  ) AS dimensions
+		  a.atttypmod AS dimensions
 		FROM pg_attribute a
 		JOIN pg_class c ON a.attrelid = c.oid
 		JOIN pg_namespace n ON c.relnamespace = n.oid

@@ -194,6 +194,13 @@ func TestCatalogMatchesInformationSchema(t *testing.T) {
 		if !reflect.DeepEqual(d.Indexes, indexes) {
 			t.Errorf("%s indexes\n got %+v\nwant %+v", d.Table.Name, d.Indexes, indexes)
 		}
+		for _, ix := range d.Indexes {
+			// Key order, not table column order: note comes after parent_id
+			// in the table but first in the index.
+			if ix.Name == "cat_child_parent_note_idx" && !reflect.DeepEqual(ix.Columns, []string{"note", "parent_id"}) {
+				t.Errorf("index key order: %v", ix.Columns)
+			}
+		}
 		if d.Table.Name == "cat_pair_ref" {
 			continue
 		}

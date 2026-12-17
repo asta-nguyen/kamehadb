@@ -36,6 +36,12 @@ type schemaIndexBuilder func(ctx context.Context, s *store.Store, adapter engine
 // (another embedding space), or the schema was marked stale by the schema
 // refresh action or a connection change. Chats never wait for a build; until
 // the first build finishes they use the full schema as before.
+//
+// Search results come from the stored index, so a chat searches it only when
+// ready reports that a build finished in this run of the app after the last
+// invalidation, for the same provider. While a rebuild after a schema refresh
+// or connection change runs, and after a failed build, chats use the full
+// schema rather than an index that may describe the old schema. (Why)
 type schemaIndexer struct {
 	st     *store.Store
 	lookup appengines.SQLLookup
@@ -52,6 +58,13 @@ type schemaIndexState struct {
 	stale    bool
 	provider string
 	finished time.Time
+
+	// gen counts invalidations. builtGen and builtProvider describe the last
+	// successful build in this run; built is false until one finishes.
+	gen           int
+	built         bool
+	builtGen      int
+	builtProvider string
 }
 
 func newSchemaIndexer(st *store.Store, lookup appengines.SQLLookup) *schemaIndexer {
@@ -80,14 +93,24 @@ func (x *schemaIndexer) ensure(connectionID, provider string, config ai.Provider
 		return false
 	}
 	st.running, st.stale, st.provider = true, false, provider
+	gen := st.gen
 	x.wg.Add(1)
 	x.mu.Unlock()
 
-	go x.run(connectionID, provider, config)
+	go x.run(connectionID, provider, config, gen)
 	return true
 }
 
-func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderConfig) {
+// ready reports whether connectionID's stored index can be searched for a
+// chat using provider; see schemaIndexer.
+func (x *schemaIndexer) ready(connectionID, provider string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	st := x.state[connectionID]
+	return st != nil && st.built && st.builtGen == st.gen && st.builtProvider == provider
+}
+
+func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderConfig, gen int) {
 	defer x.wg.Done()
 	ctx, cancel := context.WithTimeout(context.Background(), schemaIndexTimeout)
 	defer cancel()
@@ -110,6 +133,9 @@ func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderCon
 		// fallback meanwhile.
 		st.running = false
 		st.finished = x.now()
+		if err == nil {
+			st.built, st.builtGen, st.builtProvider = true, gen, provider
+		}
 	}
 }
 
@@ -133,6 +159,7 @@ func (x *schemaIndexer) invalidate(connectionID string) {
 	defer x.mu.Unlock()
 	if st := x.state[connectionID]; st != nil {
 		st.stale = true
+		st.gen++
 	}
 }
 
