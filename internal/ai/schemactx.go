@@ -54,29 +54,53 @@ func renderTableDdl(table engines.TableInfo, columns []engines.ColumnInfo, index
 	return strings.Join(lines, "\n")
 }
 
-// BuildSchemaContext renders DDL for every table in every schema.
-func BuildSchemaContext(ctx context.Context, adapter engines.SQLAdapter) (string, error) {
+// describeSchemas returns every table of every schema with its columns and
+// indexes. Adapters that implement engines.SchemaDescriber answer in a few
+// queries per schema; the rest fall back to two queries per table.
+func describeSchemas(ctx context.Context, adapter engines.SQLAdapter) ([]engines.TableDescription, error) {
 	schemas, err := adapter.ListSchemas(ctx, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var lines []string
+	describer, bulk := adapter.(engines.SchemaDescriber)
+	var out []engines.TableDescription
 	for _, schema := range schemas {
+		if bulk {
+			tables, err := describer.DescribeSchema(ctx, schema.Name)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, tables...)
+			continue
+		}
 		tables, err := adapter.ListTables(ctx, &schema.Name)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for _, table := range tables {
 			columns, err := adapter.GetTableColumns(ctx, table.ID)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			indexes, err := adapter.GetTableIndexes(ctx, table.ID)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
-			lines = append(lines, renderTableDdl(table, columns, indexes), "")
+			out = append(out, engines.TableDescription{Table: table, Columns: columns, Indexes: indexes})
 		}
+	}
+	return out, nil
+}
+
+// BuildSchemaContext renders DDL for every table in every schema.
+func BuildSchemaContext(ctx context.Context, adapter engines.SQLAdapter) (string, error) {
+	tables, err := describeSchemas(ctx, adapter)
+	if err != nil {
+		return "", err
+	}
+	lines := make([]string, 0, 2*len(tables))
+	for _, t := range tables {
+		lines = append(lines, renderTableDdl(t.Table, t.Columns, t.Indexes), "")
 	}
 	return strings.Join(lines, "\n"), nil
 }

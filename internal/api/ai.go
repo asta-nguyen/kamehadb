@@ -32,13 +32,18 @@ type AiService struct {
 	mongo  *MongoService
 	cache  *ttlCache
 	emit   terminal.EmitFunc
+	index  *schemaIndexer
 
 	chatsMu sync.Mutex
 	chats   map[string]context.CancelFunc
 }
 
 func NewAiService(st *store.Store, lookup appengines.SQLLookup, mongoSvc *MongoService, _ *SqlService, cache *ttlCache, emit terminal.EmitFunc) *AiService {
-	return &AiService{st: st, lookup: lookup, mongo: mongoSvc, cache: cache, emit: emit, chats: map[string]context.CancelFunc{}}
+	return &AiService{
+		st: st, lookup: lookup, mongo: mongoSvc, cache: cache, emit: emit,
+		index: newSchemaIndexer(st, lookup),
+		chats: map[string]context.CancelFunc{},
+	}
 }
 
 // --- settings -------------------------------------------------------------
@@ -191,8 +196,16 @@ func (s *AiService) ClearSchemaCache(connectionID, mongoDatabase string) error {
 		s.cache.delete("ai-schema:" + connectionID + ":mongo:" + mongoDatabase)
 	} else {
 		s.cache.clearSchema(connectionID)
+		s.index.invalidate(connectionID)
 	}
 	return nil
+}
+
+// invalidateConnection drops what the AI flow derived from a connection's
+// schema when the connection changes.
+func (s *AiService) invalidateConnection(connectionID string) {
+	s.cache.clearSchema(connectionID)
+	s.index.invalidate(connectionID)
 }
 
 // --- chat streaming -------------------------------------------------------
@@ -285,13 +298,18 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 		// Reads and writes share schemaCacheKey so a cached entry is always read
 		// back under the key it was written with; a table-scoped chat reads the
 		// table key, so a connection-level entry cannot shadow the selected
-		// table's context. (Why)
+		// table's context. A connection-level SQL chat is not read here: it
+		// searches the schema index first, per question, below. (Why)
 		cacheKey := schemaCacheKey(input.ConnectionID, input.TableID, input.MongoDatabase)
-		if cached := s.cache.get(cacheKey, aiSchemaCacheTime); cached != nil {
-			if input.MongoDatabase != "" {
-				mongoSchema = cached.(string)
-			} else {
-				ddl = cached.(string)
+		sqlConnectionScope := profile != nil && input.MongoDatabase == "" && input.TableID == "" &&
+			profile.Kind != engines.KindMongoDB && profile.Kind != engines.KindRedis
+		if !sqlConnectionScope {
+			if cached := s.cache.get(cacheKey, aiSchemaCacheTime); cached != nil {
+				if input.MongoDatabase != "" {
+					mongoSchema = cached.(string)
+				} else {
+					ddl = cached.(string)
+				}
 			}
 		}
 
@@ -314,6 +332,9 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 				if err != nil {
 					return "", errors.New("Schema context is unavailable due to an error")
 				}
+				// Build or refresh the schema index in the background; this chat
+				// does not wait for it.
+				s.index.ensure(input.ConnectionID, providerName, ai.ProviderConfig(config))
 				if input.TableID != "" {
 					ddl, err = ai.BuildTableSchemaContext(ctx, adapter, input.TableID)
 					if err != nil {
@@ -324,6 +345,8 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 					}
 				}
 				if ddl == "" {
+					// Search hits depend on the question, so they are never
+					// cached; only the full schema is. (Why)
 					if latestUserMsg != "" {
 						hits, err := ai.SearchRelevantSchema(ctx, s.st, input.ConnectionID, latestUserMsg, providerName, ai.ProviderConfig(config), 5)
 						if err == nil && len(hits) > 0 {
@@ -335,15 +358,20 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 						}
 					}
 					if ddl == "" {
-						ddl, err = ai.BuildSchemaContext(ctx, adapter)
-						if err != nil {
-							return "", errors.New("Schema context is unavailable due to an error")
+						// Full-schema fallbacks always cache at connection scope, so a
+						// table-scoped chat cannot pin a full-schema entry under its
+						// table key. (Why)
+						fullKey := schemaCacheKey(input.ConnectionID, "", "")
+						if cached := s.cache.get(fullKey, aiSchemaCacheTime); cached != nil {
+							ddl = cached.(string)
+						} else {
+							ddl, err = ai.BuildSchemaContext(ctx, adapter)
+							if err != nil {
+								return "", errors.New("Schema context is unavailable due to an error")
+							}
+							s.cache.set(fullKey, ddl)
 						}
 					}
-					// Full-schema fallbacks always cache at connection scope, so a
-					// table-scoped chat cannot pin a full-schema entry under its
-					// table key. (Why)
-					s.cache.set(schemaCacheKey(input.ConnectionID, "", ""), ddl)
 				}
 				if profile.Kind == engines.KindPostgres {
 					vectorPrompt = s.resolvePostgresVectorPrompt(ctx, input.ConnectionID, profile)
