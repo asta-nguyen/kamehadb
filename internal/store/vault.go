@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
 	"github.com/asta-nguyen/kamehadb/internal/logs"
@@ -105,12 +106,27 @@ var mcpKeyMu sync.Mutex
 // while its store is open. Every secret decrypt needs the key, and a keychain
 // read starts /usr/bin/security on macOS or a D-Bus call on Linux, so reading
 // it once turns ListProfiles and the health loop from one keychain read per
-// secret into none. Only a key held by the keychain is cached: after a
-// failure, or a key read from the legacy file because the keychain was
-// unavailable, the next call tries the keychain again, so a keychain that
-// unlocks later still receives the file key and the file is removed.
-// Store.Close drops the entry. (Why)
-var mcpKeyCache = map[string][]byte{}
+// secret into none. A key held by the keychain stays cached until Store.Close.
+// A key read from the legacy file because the keychain was unavailable (locked,
+// or no keychain on headless Linux) is cached for mcpKeyRetry only, so a
+// keychain that unlocks later still receives the file key and the file is
+// removed, without a keychain lookup and file read on every decrypt meanwhile.
+// Failures are not cached. (Why)
+var mcpKeyCache = map[string]mcpKeyEntry{}
+
+// mcpKeyEntry is a cached vault key; retryAt is zero for a key the keychain
+// holds, else the time to try the keychain again.
+type mcpKeyEntry struct {
+	key     []byte
+	retryAt time.Time
+}
+
+// mcpKeyRetry is how long a key read from the legacy file is reused before the
+// keychain is tried again.
+const mcpKeyRetry = time.Minute
+
+// mcpKeyNow is the clock for mcpKeyRetry; tests replace it.
+var mcpKeyNow = time.Now
 
 // mcpKeyAccount is the keychain account for a metadata DB path: absolute, so a
 // relative data dir does not change it.
@@ -138,16 +154,19 @@ func readMCPKey(dbPath string, allowCreate bool) ([]byte, error) {
 	defer mcpKeyMu.Unlock()
 
 	account := mcpKeyAccount(dbPath)
-	if key, ok := mcpKeyCache[account]; ok {
-		return key, nil
+	now := mcpKeyNow()
+	if e, ok := mcpKeyCache[account]; ok && (e.retryAt.IsZero() || now.Before(e.retryAt)) {
+		return e.key, nil
 	}
 	key, inKeychain, err := resolveMCPKey(dbPath, account, allowCreate)
 	if err != nil {
 		return nil, err
 	}
-	if inKeychain {
-		mcpKeyCache[account] = key
+	e := mcpKeyEntry{key: key}
+	if !inKeychain {
+		e.retryAt = now.Add(mcpKeyRetry)
 	}
+	mcpKeyCache[account] = e
 	return key, nil
 }
 

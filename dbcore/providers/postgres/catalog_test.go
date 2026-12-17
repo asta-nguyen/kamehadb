@@ -183,6 +183,7 @@ func TestCatalogMatchesInformationSchema(t *testing.T) {
 	if len(described) != len(tables) {
 		t.Fatalf("described %d tables, listed %d", len(described), len(tables))
 	}
+	sawOrderIndex := false
 	for i, d := range described {
 		if d.Table != tables[i] {
 			t.Errorf("table %d: %+v vs %+v", i, d.Table, tables[i])
@@ -197,8 +198,11 @@ func TestCatalogMatchesInformationSchema(t *testing.T) {
 		for _, ix := range d.Indexes {
 			// Key order, not table column order: note comes after parent_id
 			// in the table but first in the index.
-			if ix.Name == "cat_child_parent_note_idx" && !reflect.DeepEqual(ix.Columns, []string{"note", "parent_id"}) {
-				t.Errorf("index key order: %v", ix.Columns)
+			if ix.Name == "cat_child_parent_note_idx" {
+				sawOrderIndex = true
+				if !reflect.DeepEqual(ix.Columns, []string{"note", "parent_id"}) {
+					t.Errorf("index key order: %v", ix.Columns)
+				}
 			}
 		}
 		if d.Table.Name == "cat_pair_ref" {
@@ -212,4 +216,93 @@ func TestCatalogMatchesInformationSchema(t *testing.T) {
 			t.Errorf("%s columns\n got %+v\nwant %+v", d.Table.Name, d.Columns, columns)
 		}
 	}
+	if !sawOrderIndex {
+		t.Error("cat_child_parent_note_idx missing from DescribeSchema")
+	}
+}
+
+// A pgvector column whose type lives in a schema outside search_path still
+// reports its dimension (atttypmod), in both the per-table query and
+// DescribeSchema. Opt-in like the test above, and skipped where the vector
+// extension is neither installed nor installable.
+func TestVectorColumnOutsideSearchPath(t *testing.T) {
+	dsn := os.Getenv("KAMEHADB_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("set KAMEHADB_TEST_POSTGRES to a Postgres URL to run")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	a := &Adapter{pool: pool}
+	suffix := time.Now().UnixNano()
+	schema := fmt.Sprintf("kamehadb_vector_test_%d", suffix)
+
+	// Use an installed extension where it is; otherwise install it into a
+	// throwaway schema that is dropped afterwards.
+	var extSchema string
+	err = pool.QueryRow(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`).Scan(&extSchema)
+	if err != nil {
+		extSchema = fmt.Sprintf("kamehadb_vector_ext_%d", suffix)
+		if _, err := pool.Exec(ctx, "CREATE SCHEMA "+extSchema); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := pool.Exec(context.Background(), "DROP SCHEMA "+extSchema+" CASCADE"); err != nil {
+				t.Errorf("drop %s: %v", extSchema, err)
+			}
+		}()
+		if _, err := pool.Exec(ctx, "CREATE EXTENSION vector SCHEMA "+extSchema); err != nil {
+			t.Skipf("pgvector not available: %v", err)
+		}
+	}
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := pool.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop %s: %v", schema, err)
+		}
+	}()
+	if _, err := pool.Exec(ctx, "SET search_path TO "+schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE vec_doc (id int PRIMARY KEY, embedding %s.vector(3))`, extSchema)); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(where string, cols []engines.ColumnInfo) {
+		t.Helper()
+		for _, c := range cols {
+			if c.Name != "embedding" {
+				continue
+			}
+			if !c.IsVector || c.VectorDimensions == nil || *c.VectorDimensions != 3 {
+				t.Errorf("%s: embedding column %+v, want a 3-dimension vector", where, c)
+			}
+			return
+		}
+		t.Errorf("%s: embedding column missing", where)
+	}
+	described, err := a.DescribeSchema(ctx, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(described) != 1 {
+		t.Fatalf("described %d tables, want 1", len(described))
+	}
+	check("DescribeSchema", described[0].Columns)
+	cols, err := a.GetTableColumns(ctx, described[0].Table.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("GetTableColumns", cols)
 }

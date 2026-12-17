@@ -25,6 +25,7 @@ type recordedBuilds struct {
 	mu      sync.Mutex
 	calls   []string
 	release chan struct{}
+	err     error
 }
 
 func (r *recordedBuilds) build(_ context.Context, _ *store.Store, _ engines.SQLAdapter, connectionID, provider string, _ ai.ProviderConfig, _ bool) (int, error) {
@@ -34,6 +35,9 @@ func (r *recordedBuilds) build(_ context.Context, _ *store.Store, _ engines.SQLA
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, connectionID+"/"+provider)
+	if r.err != nil {
+		return 0, r.err
+	}
 	return 1, nil
 }
 
@@ -181,6 +185,21 @@ func TestSchemaIndexerReady(t *testing.T) {
 	x.wait()
 	if !x.ready("c1", "openai") {
 		t.Fatal("not ready after catching up")
+	}
+
+	// A rebuild that fails after a good build may have left a part-written
+	// index, so chats stop searching it.
+	b.mu.Lock()
+	b.err = errors.New("embedding endpoint down")
+	b.mu.Unlock()
+	now = now.Add(schemaIndexRefresh)
+	if !x.ensure("c1", "openai", ai.ProviderConfig{}) {
+		t.Fatal("old index not rebuilt")
+	}
+	b.release <- struct{}{}
+	x.wait()
+	if x.ready("c1", "openai") {
+		t.Fatal("ready after a failed rebuild")
 	}
 
 	// A failed build leaves the index untrusted.

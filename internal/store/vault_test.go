@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zalando/go-keyring"
 )
@@ -347,6 +348,18 @@ func TestLegacyKeyMigratesAfterKeychainUnlocks(t *testing.T) {
 		t.Fatal("key file removed while the keychain was locked")
 	}
 
+	// Within mcpKeyRetry the file key is reused without asking the keychain.
+	keyringGet = func(string, string) (string, error) {
+		t.Error("keychain read again before mcpKeyRetry passed")
+		return "", errors.New("keychain locked")
+	}
+	if _, err := decryptMCPCredential(dbPath, fixtureProfileID, fixtureAccount, fixtureStored); err != nil {
+		t.Fatalf("second decrypt while locked: %v", err)
+	}
+
+	now := time.Now()
+	mcpKeyNow = func() time.Time { return now.Add(mcpKeyRetry + time.Second) }
+	t.Cleanup(func() { mcpKeyNow = time.Now })
 	keyringGet = unlocked
 	if _, err := decryptMCPCredential(dbPath, fixtureProfileID, fixtureAccount, fixtureStored); err != nil {
 		t.Fatalf("decrypt after unlock: %v", err)

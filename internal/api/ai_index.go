@@ -38,10 +38,11 @@ type schemaIndexBuilder func(ctx context.Context, s *store.Store, adapter engine
 // the first build finishes they use the full schema as before.
 //
 // Search results come from the stored index, so a chat searches it only when
-// ready reports that a build finished in this run of the app after the last
-// invalidation, for the same provider. While a rebuild after a schema refresh
-// or connection change runs, and after a failed build, chats use the full
-// schema rather than an index that may describe the old schema. (Why)
+// ready reports that the last build started after the last invalidation and
+// finished successfully in this run of the app, for the same provider. While a
+// rebuild after a schema refresh or connection change runs, and after a failed
+// build, chats use the full schema rather than an index that may describe the
+// old schema. (Why)
 type schemaIndexer struct {
 	st     *store.Store
 	lookup appengines.SQLLookup
@@ -133,7 +134,11 @@ func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderCon
 		// fallback meanwhile.
 		st.running = false
 		st.finished = x.now()
-		if err == nil {
+		if err != nil {
+			// The stored index may now be part-written or describe an old
+			// schema, so chats use the full schema until a build succeeds.
+			st.built = false
+		} else {
 			st.built, st.builtGen, st.builtProvider = true, gen, provider
 		}
 	}
