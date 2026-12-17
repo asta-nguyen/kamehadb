@@ -131,7 +131,7 @@ func TestGenerateMigration(t *testing.T) {
 	}}
 	m2 := GenerateMigration(CompareSnapshots(before2, after2), DialectMySQL)
 	joined2 := strings.Join(m2.Statements, "\n")
-	if !strings.Contains(joined2, `DROP INDEX "ix" ON "d"."t";`) {
+	if !strings.Contains(joined2, "DROP INDEX `ix` ON `d`.`t`;") {
 		t.Fatalf("mysql drop index: %s", joined2)
 	}
 }

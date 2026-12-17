@@ -8,11 +8,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"strings"
+
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 )
 
 // ChatMessage mirrors AIChatMessage in shared.
@@ -261,26 +264,40 @@ func localEmbedding(text string) []float64 {
 	return vec
 }
 
-// CreateEmbedding calls the provider's /embeddings endpoint and falls back to
-// localEmbedding on any failure, like the TS original.
-func CreateEmbedding(ctx context.Context, provider string, config ProviderConfig, text string, embeddingModel string) []float64 {
-	rc := ResolveConfig(provider, config)
-	model := embeddingModel
-	if model == "" {
-		if provider == "9router" {
-			model = "nomic-embed-text"
-		} else {
-			model = config.Model
-		}
-	}
+// localEmbeddingTag names the vector space of localEmbedding.
+const localEmbeddingTag = "local-hash-256"
 
+// DefaultEmbeddingModel is the embedding model used for a provider when the
+// caller names none. The chat model must never be used here: chat models are
+// not served by /embeddings, so the call would fail and fall back to the hash.
+// An empty result means the provider has no OpenAI-compatible embeddings
+// endpoint (DeepSeek) and only the local hash embedding is available.
+func DefaultEmbeddingModel(provider string) string {
+	switch provider {
+	case "openai":
+		return "text-embedding-3-small"
+	case "gemini":
+		return "gemini-embedding-001"
+	case "ollama-local", "ollama-cloud", "9router":
+		return "nomic-embed-text"
+	}
+	return ""
+}
+
+// RemoteEmbedding calls the provider's /embeddings endpoint with model and
+// returns an error instead of falling back.
+func RemoteEmbedding(ctx context.Context, provider string, config ProviderConfig, text, model string) ([]float64, error) {
+	if model == "" {
+		return nil, fmt.Errorf("provider %q has no embedding model", provider)
+	}
+	rc := ResolveConfig(provider, config)
 	payload, err := json.Marshal(map[string]any{"model": model, "input": text})
 	if err != nil {
-		return localEmbedding(text)
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rc.BaseURL+"/embeddings", bytes.NewReader(payload))
 	if err != nil {
-		return localEmbedding(text)
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if rc.APIKey != "" {
@@ -288,19 +305,46 @@ func CreateEmbedding(ctx context.Context, provider string, config ProviderConfig
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return localEmbedding(text)
+		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return localEmbedding(text)
+		errBody, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		msg := strings.TrimSpace(string(errBody))
+		if msg == "" {
+			msg = res.Status
+		}
+		return nil, fmt.Errorf("embedding API error (%d): %s", res.StatusCode, msg)
 	}
 	var body struct {
 		Data []struct {
 			Embedding []float64 `json:"embedding"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&body); err != nil || len(body.Data) == 0 || len(body.Data[0].Embedding) == 0 {
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	if len(body.Data) == 0 || len(body.Data[0].Embedding) == 0 {
+		return nil, errors.New("embedding API returned no vector")
+	}
+	return body.Data[0].Embedding, nil
+}
+
+// CreateEmbedding returns a remote embedding when the provider has an
+// embedding model, and the local hash embedding otherwise or on failure. The
+// fallback is logged so a broken embedding setup is visible.
+func CreateEmbedding(ctx context.Context, provider string, config ProviderConfig, text string, embeddingModel string) []float64 {
+	model := embeddingModel
+	if model == "" {
+		model = DefaultEmbeddingModel(provider)
+	}
+	if model == "" {
 		return localEmbedding(text)
 	}
-	return body.Data[0].Embedding
+	vec, err := RemoteEmbedding(ctx, provider, config, text, model)
+	if err != nil {
+		logs.Warn("ai-embeddings", fmt.Sprintf("%s/%s: %v; using local hash embedding", provider, model, err))
+		return localEmbedding(text)
+	}
+	return vec
 }

@@ -1,6 +1,7 @@
 package mongo
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,12 +9,37 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 )
 
 // Port of lib/mongosh.ts — resolve a local mongosh, else a bundled install
 // under the data dir, else auto-install via npm (single-flight).
 
 const mongoshInstallDirName = "tools/mongosh"
+
+// MongoshVersion is the exact mongosh release installed when none is found
+// locally. Bump it deliberately; an unpinned install would run whatever npm
+// serves at that moment.
+const MongoshVersion = "2.14.4"
+
+// ShellURIEnv carries the connection string to mongosh. Process arguments are
+// readable by every local user (ps, /proc/<pid>/cmdline); the environment is
+// readable only by the same user, so the password stays out of argv.
+const ShellURIEnv = "KAMEHADB_MONGO_URI"
+
+// ShellLaunch returns the mongosh arguments and extra environment for an
+// interactive shell on connStr. mongosh starts without a connection and
+// connects from the environment, then stays interactive (--shell).
+func ShellLaunch(connStr string) (args, env []string) {
+	if connStr == "" {
+		// No connection string: open the shell without connecting, rather
+		// than letting mongosh fall back to a local default deployment.
+		return []string{"--nodb", "--shell"}, nil
+	}
+	return []string{"--nodb", "--shell", "--eval", "void (db = connect(process.env." + ShellURIEnv + "))"},
+		[]string{ShellURIEnv + "=" + connStr}
+}
 
 var exeSuffixes = []string{""}
 
@@ -43,10 +69,34 @@ func ResolveMongosh(dataDir string) (*Command, error) {
 	if cmd := findMongoshOnPath(); cmd != nil {
 		return cmd, nil
 	}
-	if cmd := findBundledMongosh(dataDir); cmd != nil {
-		return cmd, nil
+	bundled := findBundledMongosh(dataDir)
+	if bundled != nil && bundledVersion(dataDir) == MongoshVersion {
+		return bundled, nil
 	}
-	return installBundledMongosh(dataDir)
+	cmd, err := installBundledMongosh(dataDir)
+	if err != nil && bundled != nil {
+		// Keep an older bundled copy usable when the upgrade cannot run,
+		// for example offline.
+		logs.Warn("mongosh", "could not install mongosh "+MongoshVersion+"; using the bundled copy already installed: "+err.Error())
+		return bundled, nil
+	}
+	return cmd, err
+}
+
+// bundledVersion reads the version of the bundled mongosh package, or ""
+// when it cannot be read, so installs made before the pin are upgraded.
+func bundledVersion(dataDir string) string {
+	raw, err := os.ReadFile(filepath.Join(bundledInstallDir(dataDir), "node_modules", "mongosh", "package.json"))
+	if err != nil {
+		return ""
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(raw, &pkg) != nil {
+		return ""
+	}
+	return pkg.Version
 }
 
 func executable(path string) bool {
@@ -161,8 +211,7 @@ func doInstall(dataDir string) (*Command, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mongosh is not installed and automatic install failed: %w", err)
 	}
-	args := append(append([]string{}, npm.ArgsPrefix...),
-		"install", "mongosh", "--prefix", baseDir, "--no-package-lock", "--silent")
+	args := append(append([]string{}, npm.ArgsPrefix...), npmInstallArgs(baseDir)...)
 	cmd := exec.Command(npm.Program, args...)
 	cmd.Env = append(os.Environ(), "npm_config_cache="+filepath.Join(baseDir, ".npm-cache"))
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -173,6 +222,13 @@ func doInstall(dataDir string) (*Command, error) {
 		return nil, fmt.Errorf("mongosh installed, but the binary could not be located")
 	}
 	return installed, nil
+}
+
+func npmInstallArgs(baseDir string) []string {
+	return []string{
+		"install", "mongosh@" + MongoshVersion, "--save-exact",
+		"--prefix", baseDir, "--no-package-lock", "--silent",
+	}
 }
 
 func resolveNpmCommand() (*Command, error) {
