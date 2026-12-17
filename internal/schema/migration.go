@@ -41,109 +41,313 @@ func ResolveDialect(kind string) string {
 	}
 }
 
-// quoteSqlIdentifier from schema-tools.ts — always ANSI double quotes.
-func quoteIdent(id string) string {
-	return `"` + strings.ReplaceAll(id, `"`, `""`) + `"`
+// quoteIdent quotes one identifier with the dialect's own quoting rules.
+// MySQL/MariaDB and ClickHouse use backticks (double quotes are string
+// literals in MySQL's default sql_mode), SQL Server uses brackets, and the
+// rest use ANSI double quotes.
+func quoteIdent(dialect, id string) string {
+	switch dialect {
+	case DialectMySQL, DialectClickHouse:
+		return "`" + strings.ReplaceAll(id, "`", "``") + "`"
+	case DialectSQLServer:
+		return "[" + strings.ReplaceAll(id, "]", "]]") + "]"
+	default:
+		return `"` + strings.ReplaceAll(id, `"`, `""`) + `"`
+	}
 }
 
-func quoteTableID(tableID string) string {
+func splitTableID(tableID string) []string {
 	var parts []string
 	for _, p := range strings.Split(tableID, ".") {
 		if p != "" {
-			parts = append(parts, quoteIdent(p))
+			parts = append(parts, p)
 		}
+	}
+	return parts
+}
+
+func quoteTableID(dialect, tableID string) string {
+	parts := splitTableID(tableID)
+	for i, p := range parts {
+		parts[i] = quoteIdent(dialect, p)
 	}
 	return strings.Join(parts, ".")
 }
 
-func formatColumns(columns []string) string {
+// quoteIndexName qualifies an index name with the table's schema where the
+// dialect keeps indexes in a schema namespace (DROP INDEX on PostgreSQL,
+// DuckDB, SQLite and Oracle; CREATE INDEX on Oracle).
+func quoteIndexName(dialect, tableID, name string) string {
+	parts := splitTableID(tableID)
+	if len(parts) < 2 {
+		return quoteIdent(dialect, name)
+	}
+	prefix := quoteTableID(dialect, strings.Join(parts[:len(parts)-1], "."))
+	return prefix + "." + quoteIdent(dialect, name)
+}
+
+func formatColumns(dialect string, columns []string) string {
 	quoted := make([]string, len(columns))
 	for i, c := range columns {
-		quoted[i] = quoteIdent(c)
+		quoted[i] = quoteIdent(dialect, c)
 	}
 	return strings.Join(quoted, ", ")
 }
 
-func formatColumnDefinition(c *ColumnSnapshot, includePK bool) string {
-	parts := []string{quoteIdent(c.Name), c.Type}
-	if includePK && c.PrimaryKey {
-		parts = append(parts, "PRIMARY KEY")
-	}
-	if !c.Nullable {
-		parts = append(parts, "NOT NULL")
-	}
-	if c.Default != nil {
-		parts = append(parts, "DEFAULT "+*c.Default)
+func formatColumnDefinition(dialect string, c *ColumnSnapshot, includePK bool) string {
+	parts := []string{quoteIdent(dialect, c.Name), c.Type}
+	switch dialect {
+	case DialectClickHouse:
+		// Nullability lives in the type (Nullable(T)); keys live in ORDER BY.
+		if c.Default != nil {
+			parts = append(parts, "DEFAULT "+*c.Default)
+		}
+	case DialectOracle:
+		// Oracle requires DEFAULT before column constraints.
+		if c.Default != nil {
+			parts = append(parts, "DEFAULT "+*c.Default)
+		}
+		if includePK && c.PrimaryKey {
+			parts = append(parts, "PRIMARY KEY")
+		}
+		if !c.Nullable {
+			parts = append(parts, "NOT NULL")
+		}
+	default:
+		if includePK && c.PrimaryKey {
+			parts = append(parts, "PRIMARY KEY")
+		}
+		if !c.Nullable {
+			parts = append(parts, "NOT NULL")
+		}
+		if c.Default != nil {
+			parts = append(parts, "DEFAULT "+*c.Default)
+		}
 	}
 	return strings.Join(parts, " ")
 }
 
-func buildCreateIndex(tableID string, ix *IndexSnapshot) string {
+func buildCreateIndex(dialect, tableID string, ix *IndexSnapshot) string {
+	if dialect == DialectClickHouse {
+		return fmt.Sprintf("-- Add data-skipping index %s on %s manually (ClickHouse needs TYPE and GRANULARITY).",
+			quoteIdent(dialect, ix.Name), quoteTableID(dialect, tableID))
+	}
 	unique := ""
 	if ix.Unique {
 		unique = "UNIQUE "
 	}
-	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
-		unique, quoteIdent(ix.Name), quoteTableID(tableID), formatColumns(ix.Columns))
-}
-
-func buildDropIndex(tableID string, ix *IndexSnapshot, dialect string) string {
-	// MySQL / MariaDB require "ON tableName" for DROP INDEX.
-	if dialect == DialectMySQL {
-		return fmt.Sprintf("DROP INDEX %s ON %s;", quoteIdent(ix.Name), quoteTableID(tableID))
+	name := quoteIdent(dialect, ix.Name)
+	if dialect == DialectOracle {
+		// Unqualified, Oracle creates the index in the current user's schema.
+		name = quoteIndexName(dialect, tableID, ix.Name)
 	}
-	return fmt.Sprintf("DROP INDEX IF EXISTS %s;", quoteIdent(ix.Name))
+	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
+		unique, name, quoteTableID(dialect, tableID), formatColumns(dialect, ix.Columns))
 }
 
-func pushColumnChangeStatements(stmts []string, tableID string, cd ColumnDiff) []string {
+func buildDropIndex(dialect, tableID string, ix *IndexSnapshot) string {
+	switch dialect {
+	case DialectMySQL:
+		return fmt.Sprintf("DROP INDEX %s ON %s;", quoteIdent(dialect, ix.Name), quoteTableID(dialect, tableID))
+	case DialectSQLServer:
+		return fmt.Sprintf("DROP INDEX IF EXISTS %s ON %s;", quoteIdent(dialect, ix.Name), quoteTableID(dialect, tableID))
+	case DialectClickHouse:
+		return fmt.Sprintf("ALTER TABLE %s DROP INDEX IF EXISTS %s;", quoteTableID(dialect, tableID), quoteIdent(dialect, ix.Name))
+	case DialectOracle:
+		return fmt.Sprintf("DROP INDEX %s;", quoteIndexName(dialect, tableID, ix.Name))
+	default:
+		return fmt.Sprintf("DROP INDEX IF EXISTS %s;", quoteIndexName(dialect, tableID, ix.Name))
+	}
+}
+
+func buildDropTable(dialect, tableID string) string {
+	if dialect == DialectOracle {
+		// DROP TABLE IF EXISTS only exists from Oracle 23ai.
+		return fmt.Sprintf("DROP TABLE %s;", quoteTableID(dialect, tableID))
+	}
+	return fmt.Sprintf("DROP TABLE IF EXISTS %s;", quoteTableID(dialect, tableID))
+}
+
+func buildAddColumn(dialect, tableID string, c *ColumnSnapshot) string {
+	table := quoteTableID(dialect, tableID)
+	def := formatColumnDefinition(dialect, c, false)
+	switch dialect {
+	case DialectSQLServer:
+		return fmt.Sprintf("ALTER TABLE %s ADD %s;", table, def)
+	case DialectOracle:
+		return fmt.Sprintf("ALTER TABLE %s ADD (%s);", table, def)
+	default:
+		return fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;", table, def)
+	}
+}
+
+func reviewPKComment(dialect, tableID, column string) string {
+	return fmt.Sprintf("-- Review primary key change for %s.%s manually.",
+		quoteTableID(dialect, tableID), quoteIdent(dialect, column))
+}
+
+// changedFields reports which column fields a "changed" diff touches.
+func changedFields(cd ColumnDiff) map[string]bool {
+	out := map[string]bool{}
+	for _, ch := range cd.Changes {
+		out[ch.Field] = true
+	}
+	return out
+}
+
+func buildColumnAlter(dialect, tableID string, cd ColumnDiff) []string {
+	fields := changedFields(cd)
+	table := quoteTableID(dialect, tableID)
+	col := quoteIdent(dialect, cd.ColumnName)
+	after := cd.After
+	var out []string
+
+	switch dialect {
+	case DialectMySQL:
+		// MODIFY COLUMN restates the whole column; it covers type, nullability
+		// and default in one statement.
+		if fields["type"] || fields["nullable"] {
+			out = append(out,
+				fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s;", table, formatColumnDefinition(dialect, after, false)),
+				"-- MODIFY COLUMN restates the full column: re-add AUTO_INCREMENT, charset or comment if the column had them.")
+		} else if fields["default"] {
+			out = append(out, setDefaultANSI(table, col, after.Default))
+		}
+	case DialectSQLServer:
+		if fields["type"] || fields["nullable"] {
+			null := "NULL"
+			if !after.Nullable {
+				null = "NOT NULL"
+			}
+			out = append(out, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s %s;", table, col, after.Type, null))
+		}
+		if fields["default"] {
+			if cd.Before != nil && cd.Before.Default != nil {
+				out = append(out, fmt.Sprintf("-- Drop the existing default constraint on %s.%s manually (SQL Server names it).", table, col))
+			}
+			if after.Default != nil {
+				out = append(out, fmt.Sprintf("ALTER TABLE %s ADD DEFAULT %s FOR %s;", table, *after.Default, col))
+			}
+		}
+	case DialectOracle:
+		if fields["type"] {
+			out = append(out, fmt.Sprintf("ALTER TABLE %s MODIFY (%s %s);", table, col, after.Type))
+		}
+		if fields["nullable"] {
+			null := "NULL"
+			if !after.Nullable {
+				null = "NOT NULL"
+			}
+			out = append(out, fmt.Sprintf("ALTER TABLE %s MODIFY (%s %s);", table, col, null))
+		}
+		if fields["default"] {
+			def := "NULL"
+			if after.Default != nil {
+				def = *after.Default
+			}
+			out = append(out, fmt.Sprintf("ALTER TABLE %s MODIFY (%s DEFAULT %s);", table, col, def))
+		}
+	case DialectClickHouse:
+		if fields["type"] {
+			out = append(out, fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s;", table, col, after.Type))
+		} else if fields["nullable"] {
+			out = append(out, fmt.Sprintf("-- Change nullability of %s.%s manually (wrap or unwrap Nullable(T)).", table, col))
+		}
+		if fields["default"] {
+			if after.Default == nil {
+				out = append(out, fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s REMOVE DEFAULT;", table, col))
+			} else {
+				out = append(out, fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s DEFAULT %s;", table, col, *after.Default))
+			}
+		}
+	case DialectSQLite:
+		var what []string
+		for _, f := range []string{"type", "nullable", "default"} {
+			if fields[f] {
+				what = append(what, f)
+			}
+		}
+		if len(what) > 0 {
+			out = append(out, fmt.Sprintf("-- SQLite cannot alter %s of %s.%s in place: rebuild the table manually.",
+				strings.Join(what, ", "), table, col))
+		}
+	default: // PostgreSQL, DuckDB
+		if fields["type"] {
+			out = append(out, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s;", table, col, after.Type))
+		}
+		if fields["nullable"] {
+			action := "SET"
+			if after.Nullable {
+				action = "DROP"
+			}
+			out = append(out, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s NOT NULL;", table, col, action))
+		}
+		if fields["default"] {
+			out = append(out, setDefaultANSI(table, col, after.Default))
+		}
+	}
+	if fields["primaryKey"] {
+		out = append(out, reviewPKComment(dialect, tableID, cd.ColumnName))
+	}
+	return out
+}
+
+func setDefaultANSI(table, col string, def *string) string {
+	if def == nil {
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;", table, col)
+	}
+	return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;", table, col, *def)
+}
+
+func pushColumnChangeStatements(stmts []string, dialect, tableID string, cd ColumnDiff) []string {
 	switch cd.Type {
 	case "added":
-		stmts = append(stmts,
-			fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s;", quoteTableID(tableID), formatColumnDefinition(cd.Column, false)))
+		stmts = append(stmts, buildAddColumn(dialect, tableID, cd.Column))
 		if cd.Column.PrimaryKey {
-			stmts = append(stmts,
-				fmt.Sprintf("-- Review primary key change for %s.%s manually.",
-					quoteTableID(tableID), quoteIdent(cd.Column.Name)))
+			stmts = append(stmts, reviewPKComment(dialect, tableID, cd.Column.Name))
 		}
 		return stmts
 	case "removed":
 		return append(stmts,
-			fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", quoteTableID(tableID), quoteIdent(cd.Column.Name)))
+			fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s;", quoteTableID(dialect, tableID), quoteIdent(dialect, cd.Column.Name)))
 	}
-	for _, change := range cd.Changes {
-		switch change.Field {
-		case "type":
-			stmts = append(stmts,
-				fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s;",
-					quoteTableID(tableID), quoteIdent(cd.ColumnName), cd.After.Type))
-		case "nullable":
-			action := "SET"
-			if cd.After.Nullable {
-				action = "DROP"
-			}
-			stmts = append(stmts,
-				fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s NOT NULL;",
-					quoteTableID(tableID), quoteIdent(cd.ColumnName), action))
-		case "default":
-			if cd.After.Default == nil {
-				stmts = append(stmts,
-					fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;",
-						quoteTableID(tableID), quoteIdent(cd.ColumnName)))
-			} else {
-				stmts = append(stmts,
-					fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;",
-						quoteTableID(tableID), quoteIdent(cd.ColumnName), *cd.After.Default))
-			}
-		case "primaryKey":
-			stmts = append(stmts,
-				fmt.Sprintf("-- Review primary key change for %s.%s manually.",
-					quoteTableID(tableID), quoteIdent(cd.ColumnName)))
-		}
+	if cd.After == nil {
+		return stmts
 	}
-	return stmts
+	return append(stmts, buildColumnAlter(dialect, tableID, cd)...)
 }
 
-// GenerateMigration ports generateMigrationFromDiff.
+func buildCreateTable(dialect string, td TableDiff) string {
+	var pkCols []string
+	for _, c := range td.Table.Columns {
+		if c.PrimaryKey {
+			pkCols = append(pkCols, c.Name)
+		}
+	}
+	hasCompositePK := len(pkCols) > 1
+	inlinePK := !hasCompositePK && dialect != DialectClickHouse
+	defs := make([]string, len(td.Table.Columns))
+	for i := range td.Table.Columns {
+		defs[i] = "  " + formatColumnDefinition(dialect, &td.Table.Columns[i], inlinePK)
+	}
+	create := fmt.Sprintf("CREATE TABLE %s (\n%s", quoteTableID(dialect, td.TableID), strings.Join(defs, ",\n"))
+	if dialect == DialectClickHouse {
+		orderBy := "tuple()"
+		if len(pkCols) > 0 {
+			orderBy = "(" + formatColumns(dialect, pkCols) + ")"
+		}
+		return create + "\n) ENGINE = MergeTree\nORDER BY " + orderBy + ";\n-- Review ENGINE and ORDER BY for " +
+			quoteTableID(dialect, td.TableID) + "."
+	}
+	if hasCompositePK {
+		create += ",\n  PRIMARY KEY (" + formatColumns(dialect, pkCols) + ")"
+	}
+	return create + "\n);"
+}
+
+// GenerateMigration ports generateMigrationFromDiff, writing DDL in the
+// syntax of the given dialect. Changes a dialect cannot express in place are
+// emitted as "-- ... manually" comments instead of invalid SQL.
 func GenerateMigration(diff *DiffResult, dialect string) *MigrationResult {
 	if dialect == "" {
 		dialect = defaultDialect
@@ -155,38 +359,18 @@ func GenerateMigration(diff *DiffResult, dialect string) *MigrationResult {
 	for _, td := range diff.TableDiffs {
 		switch td.Type {
 		case "added":
-			var pkCols []string
-			for _, c := range td.Table.Columns {
-				if c.PrimaryKey {
-					pkCols = append(pkCols, c.Name)
-				}
-			}
-			hasCompositePK := len(pkCols) > 1
-			defs := make([]string, len(td.Table.Columns))
-			for i, c := range td.Table.Columns {
-				defs[i] = "  " + formatColumnDefinition(&c, !hasCompositePK)
-			}
-			create := fmt.Sprintf("CREATE TABLE %s (\n%s", quoteTableID(td.TableID), strings.Join(defs, ",\n"))
-			if hasCompositePK {
-				quoted := make([]string, len(pkCols))
-				for i, n := range pkCols {
-					quoted[i] = quoteIdent(n)
-				}
-				create += ",\n  PRIMARY KEY (" + strings.Join(quoted, ", ") + ")"
-			}
-			create += "\n);"
-			stmts = append(stmts, create)
+			stmts = append(stmts, buildCreateTable(dialect, td))
 			for i := range td.Table.Indexes {
 				if !td.Table.Indexes[i].Primary {
-					stmts = append(stmts, buildCreateIndex(td.TableID, &td.Table.Indexes[i]))
+					stmts = append(stmts, buildCreateIndex(dialect, td.TableID, &td.Table.Indexes[i]))
 				}
 			}
 			stmts = append(stmts, "")
 		case "removed":
-			stmts = append(stmts, fmt.Sprintf("DROP TABLE IF EXISTS %s;", quoteTableID(td.TableID)), "")
+			stmts = append(stmts, buildDropTable(dialect, td.TableID), "")
 		case "changed":
 			for _, cd := range td.ColumnDiffs {
-				stmts = pushColumnChangeStatements(stmts, td.TableID, cd)
+				stmts = pushColumnChangeStatements(stmts, dialect, td.TableID, cd)
 			}
 			for _, id := range td.IndexDiffs {
 				// Skip PK indexes — handled as PK constraint changes (manual review).
@@ -203,12 +387,12 @@ func GenerateMigration(diff *DiffResult, dialect string) *MigrationResult {
 				}
 				switch id.Type {
 				case "added":
-					stmts = append(stmts, buildCreateIndex(td.TableID, id.Index))
+					stmts = append(stmts, buildCreateIndex(dialect, td.TableID, id.Index))
 				case "removed":
-					stmts = append(stmts, buildDropIndex(td.TableID, id.Index, dialect))
+					stmts = append(stmts, buildDropIndex(dialect, td.TableID, id.Index))
 				case "changed":
-					stmts = append(stmts, buildDropIndex(td.TableID, id.Before, dialect))
-					stmts = append(stmts, buildCreateIndex(td.TableID, id.After))
+					stmts = append(stmts, buildDropIndex(dialect, td.TableID, id.Before))
+					stmts = append(stmts, buildCreateIndex(dialect, td.TableID, id.After))
 				}
 			}
 			if len(td.ColumnDiffs) > 0 || len(td.IndexDiffs) > 0 {
