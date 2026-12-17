@@ -446,7 +446,7 @@ func GenerateMigration(diff *DiffResult, dialect string) *MigrationResult {
 					if dialect == DialectClickHouse {
 						// The re-create can only be a review note (it needs TYPE and
 						// GRANULARITY), so the drop must not run on its own either.
-						stmts = append(stmts, commentOut("Review: write the new index (TYPE and GRANULARITY) first, then drop the old one:",
+						stmts = append(stmts, commentOut("Review: the new index keeps this name, so add it under a temporary name (with TYPE and GRANULARITY) before running this drop, or run the drop and the new ADD INDEX together:",
 							buildDropIndex(dialect, td.TableID, id.Before)))
 					} else {
 						stmts = append(stmts, buildDropIndex(dialect, td.TableID, id.Before))
