@@ -287,11 +287,28 @@ func DefaultEmbeddingModel(provider string) string {
 // RemoteEmbedding calls the provider's /embeddings endpoint with model and
 // returns an error instead of falling back.
 func RemoteEmbedding(ctx context.Context, provider string, config ProviderConfig, text, model string) ([]float64, error) {
+	vectors, err := postEmbeddings(ctx, provider, config, text, 1, model)
+	if err != nil {
+		return nil, err
+	}
+	return vectors[0], nil
+}
+
+// RemoteEmbeddings embeds several texts in one /embeddings request (the
+// OpenAI-compatible array input) and returns the vectors in input order.
+func RemoteEmbeddings(ctx context.Context, provider string, config ProviderConfig, texts []string, model string) ([][]float64, error) {
+	if len(texts) == 0 {
+		return [][]float64{}, nil
+	}
+	return postEmbeddings(ctx, provider, config, texts, len(texts), model)
+}
+
+func postEmbeddings(ctx context.Context, provider string, config ProviderConfig, input any, want int, model string) ([][]float64, error) {
 	if model == "" {
 		return nil, fmt.Errorf("provider %q has no embedding model", provider)
 	}
 	rc := ResolveConfig(provider, config)
-	payload, err := json.Marshal(map[string]any{"model": model, "input": text})
+	payload, err := json.Marshal(map[string]any{"model": model, "input": input})
 	if err != nil {
 		return nil, err
 	}
@@ -318,16 +335,33 @@ func RemoteEmbedding(ctx context.Context, provider string, config ProviderConfig
 	}
 	var body struct {
 		Data []struct {
+			Index     *int      `json:"index"`
 			Embedding []float64 `json:"embedding"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 		return nil, err
 	}
-	if len(body.Data) == 0 || len(body.Data[0].Embedding) == 0 {
-		return nil, errors.New("embedding API returned no vector")
+	if len(body.Data) != want {
+		if len(body.Data) == 0 {
+			return nil, errors.New("embedding API returned no vector")
+		}
+		return nil, fmt.Errorf("embedding API returned %d vectors for %d inputs", len(body.Data), want)
 	}
-	return body.Data[0].Embedding, nil
+	// The API reports each vector's input position; servers that omit it
+	// return the vectors in input order.
+	out := make([][]float64, want)
+	for i, d := range body.Data {
+		pos := i
+		if d.Index != nil {
+			pos = *d.Index
+		}
+		if pos < 0 || pos >= want || out[pos] != nil || len(d.Embedding) == 0 {
+			return nil, errors.New("embedding API returned an invalid vector list")
+		}
+		out[pos] = d.Embedding
+	}
+	return out, nil
 }
 
 // CreateEmbedding returns a remote embedding when the provider has an

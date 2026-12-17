@@ -241,6 +241,9 @@ func TestDecryptRequiresKeyAfterMigration(t *testing.T) {
 	t.Cleanup(func() { keyringGet, keyringSet = origGet, origSet })
 	keyringGet = func(string, string) (string, error) { return "", errors.New("keychain locked") }
 	keyringSet = func(string, string, string) error { return errors.New("keychain locked") }
+	// The vault key is kept in memory once read; drop it to model a run that
+	// has not read the key yet.
+	forgetMCPKey(path)
 
 	if pw, err := s.GetProfilePassword("p1"); err == nil || pw != "" {
 		t.Fatalf("expected a hard failure, got pw=%q err=%v", pw, err)

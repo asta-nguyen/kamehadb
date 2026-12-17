@@ -120,6 +120,7 @@ func NewServices(s *store.Store, db *database.DB, emit terminal.EmitFunc, mcpRun
 	sv.Connections.onCacheClear = func(connectionID string) {
 		sv.SQL.requests.cancelConnection(connectionID)
 		sv.SQL.clearConnectionCache(connectionID)
+		sv.AI.invalidateConnection(connectionID)
 		if mcpRuntime != nil {
 			mcpRuntime.Manager.Invalidate(connectionID)
 		}

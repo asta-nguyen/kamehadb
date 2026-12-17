@@ -3,9 +3,12 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -13,33 +16,55 @@ import (
 	"github.com/asta-nguyen/kamehadb/internal/store"
 )
 
-// fakeEmbedServer serves /embeddings with a fixed-size vector and records the
-// models it was asked for. fail makes every call return 500.
+// fakeEmbedServer serves /embeddings with a fixed-size vector per input and
+// records the models it was asked for and the input count of each request.
+// fail makes every call return 500; noArrays rejects array input the way an
+// older server would.
 type fakeEmbedServer struct {
-	mu     sync.Mutex
-	models []string
-	dims   int
-	fail   bool
+	mu       sync.Mutex
+	models   []string
+	inputs   []int
+	dims     int
+	fail     bool
+	noArrays bool
 }
 
 func (f *fakeEmbedServer) start(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Model string `json:"model"`
+			Model string          `json:"model"`
+			Input json.RawMessage `json:"input"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		n := 1
+		var list []string
+		isArray := json.Unmarshal(body.Input, &list) == nil
+		if isArray {
+			n = len(list)
+		}
 		f.mu.Lock()
 		f.models = append(f.models, body.Model)
-		fail, dims := f.fail, f.dims
+		f.inputs = append(f.inputs, n)
+		fail, dims, noArrays := f.fail, f.dims, f.noArrays
 		f.mu.Unlock()
 		if r.URL.Path != "/embeddings" || fail {
 			http.Error(w, "model not found", http.StatusInternalServerError)
 			return
 		}
-		vec := make([]float64, dims)
-		vec[0] = 1
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"embedding": vec}}})
+		if isArray && noArrays {
+			http.Error(w, "input must be a string", http.StatusBadRequest)
+			return
+		}
+		data := make([]any, n)
+		// Answer in reverse order with explicit indexes, so callers must
+		// place vectors by index rather than by position.
+		for i := n - 1; i >= 0; i-- {
+			vec := make([]float64, dims)
+			vec[0] = float64(i + 1)
+			data[n-1-i] = map[string]any{"index": i, "embedding": vec}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -250,5 +275,109 @@ func TestBuildSchemaIndexCancelKeepsSpace(t *testing.T) {
 		if d != 8 {
 			t.Fatalf("%s moved to %d dims after a cancelled run", id, d)
 		}
+	}
+}
+
+// Index runs send texts in batches, place each vector by its reported index,
+// and fall back to one text per request when a server rejects array input.
+func TestEmbedTextsBatches(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeEmbedServer{dims: 4}
+	srv := f.start(t)
+	cfg := ProviderConfig{Enabled: true, Model: "gpt-4o", BaseURL: srv.URL, APIKey: "k"}
+	texts := make([]string, embeddingBatchSize+6)
+	for i := range texts {
+		texts[i] = fmt.Sprintf("table %d", i)
+	}
+
+	vectors, tag := embedTexts(ctx, "openai", cfg, texts)
+	if tag != remoteSpaceTag("openai", "text-embedding-3-small") || len(vectors) != len(texts) {
+		t.Fatalf("tag %q, %d vectors", tag, len(vectors))
+	}
+	if want := []int{embeddingBatchSize, 6}; !slices.Equal(f.inputs, want) {
+		t.Fatalf("request input counts %v, want %v", f.inputs, want)
+	}
+	// The fake server encodes the input position in vec[0].
+	if vectors[0][0] != 1 || vectors[embeddingBatchSize-1][0] != embeddingBatchSize || vectors[embeddingBatchSize][0] != 1 {
+		t.Fatalf("vectors out of order: %v %v %v", vectors[0][0], vectors[embeddingBatchSize-1][0], vectors[embeddingBatchSize][0])
+	}
+
+	f.mu.Lock()
+	f.inputs, f.noArrays = nil, true
+	f.mu.Unlock()
+	vectors, tag = embedTexts(ctx, "openai", cfg, texts[:3])
+	if tag != remoteSpaceTag("openai", "text-embedding-3-small") || len(vectors) != 3 {
+		t.Fatalf("single-input fallback: tag %q, %d vectors", tag, len(vectors))
+	}
+	if want := []int{3, 1, 1, 1}; !slices.Equal(f.inputs, want) {
+		t.Fatalf("fallback request input counts %v, want %v", f.inputs, want)
+	}
+}
+
+// describedAdapter answers DescribeSchema, so index and context builds must
+// not fall back to per-table queries.
+type describedAdapter struct {
+	fakeAdapter
+	perTable int
+}
+
+func (a *describedAdapter) GetTableColumns(ctx context.Context, id string) ([]engines.ColumnInfo, error) {
+	a.perTable++
+	return a.fakeAdapter.GetTableColumns(ctx, id)
+}
+
+func (a *describedAdapter) GetTableIndexes(ctx context.Context, id string) ([]engines.IndexInfo, error) {
+	a.perTable++
+	return a.fakeAdapter.GetTableIndexes(ctx, id)
+}
+
+func (a *describedAdapter) DescribeSchema(ctx context.Context, schema string) ([]engines.TableDescription, error) {
+	tables, _ := a.ListTables(ctx, &schema)
+	out := make([]engines.TableDescription, len(tables))
+	for i, t := range tables {
+		cols, _ := a.fakeAdapter.GetTableColumns(ctx, t.ID)
+		out[i] = engines.TableDescription{Table: t, Columns: cols}
+	}
+	return out, nil
+}
+
+func TestSchemaReadsUseDescribeSchema(t *testing.T) {
+	ctx := context.Background()
+	described := &describedAdapter{fakeAdapter: fakeAdapter{tables: []string{"users", "orders"}}}
+	plain := &fakeAdapter{tables: []string{"users", "orders"}}
+
+	got, err := BuildSchemaContext(ctx, described)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := BuildSchemaContext(ctx, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want || !strings.Contains(got, "CREATE TABLE public.users") {
+		t.Fatalf("describe path renders\n%s\nper-table path renders\n%s", got, want)
+	}
+
+	s := openStore(t)
+	if n, err := BuildSchemaIndex(ctx, s, described, "c", "deepseek", ProviderConfig{}, false); err != nil || n != 2 {
+		t.Fatalf("index: n=%d err=%v", n, err)
+	}
+	if described.perTable != 0 {
+		t.Fatalf("%d per-table metadata calls despite DescribeSchema", described.perTable)
+	}
+	// The same schema read per table hashes identically: nothing re-embedded.
+	if n, err := BuildSchemaIndex(ctx, s, plain, "c", "deepseek", ProviderConfig{}, false); err != nil || n != 0 {
+		t.Fatalf("per-table rebuild: n=%d err=%v", n, err)
+	}
+	// A dropped table is pruned in the same run.
+	plain.tables = plain.tables[:1]
+	if _, err := BuildSchemaIndex(ctx, s, plain, "c", "deepseek", ProviderConfig{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := s.ListEmbeddingTableIDs("c"); len(ids) != 1 || ids[0] != "public.users" {
+		t.Fatalf("after drop: %v", ids)
+	}
+	if dims := vectorDims(t, s, "c"); len(dims) != 1 {
+		t.Fatalf("vectors after drop: %v", dims)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
 	"github.com/asta-nguyen/kamehadb/internal/logs"
@@ -86,17 +87,63 @@ func SetKeyringHooksForTest(get func(service, user string) (string, error), set 
 	if set != nil {
 		keyringSet = set
 	}
+	clear(mcpKeyCache)
 	mcpKeyMu.Unlock()
 	return func() {
 		mcpKeyMu.Lock()
 		keyringGet, keyringSet = origGet, origSet
+		clear(mcpKeyCache)
 		mcpKeyMu.Unlock()
 	}
 }
 
 // mcpKeyMu serialises key lookup/creation: the keychain has no O_EXCL, so two
-// concurrent first-saves could otherwise each create a different key.
+// concurrent first-saves could otherwise each create a different key. It also
+// guards mcpKeyCache.
 var mcpKeyMu sync.Mutex
+
+// mcpKeyCache keeps each resolved vault key in memory, by keychain account,
+// while its store is open. Every secret decrypt needs the key, and a keychain
+// read starts /usr/bin/security on macOS or a D-Bus call on Linux, so reading
+// it once turns ListProfiles and the health loop from one keychain read per
+// secret into none. A key held by the keychain stays cached until Store.Close.
+// A key read from the legacy file because the keychain was unavailable (locked,
+// or no keychain on headless Linux) is cached for mcpKeyRetry only, so a
+// keychain that unlocks later still receives the file key and the file is
+// removed, without a keychain lookup and file read on every decrypt meanwhile.
+// Failures are not cached. (Why)
+var mcpKeyCache = map[string]mcpKeyEntry{}
+
+// mcpKeyEntry is a cached vault key; retryAt is zero for a key the keychain
+// holds, else the time to try the keychain again.
+type mcpKeyEntry struct {
+	key     []byte
+	retryAt time.Time
+}
+
+// mcpKeyRetry is how long a key read from the legacy file is reused before the
+// keychain is tried again.
+const mcpKeyRetry = time.Minute
+
+// mcpKeyNow is the clock for mcpKeyRetry; tests replace it.
+var mcpKeyNow = time.Now
+
+// mcpKeyAccount is the keychain account for a metadata DB path: absolute, so a
+// relative data dir does not change it.
+func mcpKeyAccount(dbPath string) string {
+	account, err := filepath.Abs(dbPath)
+	if err != nil {
+		return dbPath
+	}
+	return account
+}
+
+// forgetMCPKey drops the cached vault key for dbPath.
+func forgetMCPKey(dbPath string) {
+	mcpKeyMu.Lock()
+	defer mcpKeyMu.Unlock()
+	delete(mcpKeyCache, mcpKeyAccount(dbPath))
+}
 
 // Resolve the vault key without storing it beside SQLite, so a copy of the
 // database directory alone does not expose credentials. The OS keychain is
@@ -106,18 +153,33 @@ func readMCPKey(dbPath string, allowCreate bool) ([]byte, error) {
 	mcpKeyMu.Lock()
 	defer mcpKeyMu.Unlock()
 
-	// Absolute path so a relative data dir does not change the keychain account.
-	account, err := filepath.Abs(dbPath)
-	if err != nil {
-		account = dbPath
+	account := mcpKeyAccount(dbPath)
+	now := mcpKeyNow()
+	if e, ok := mcpKeyCache[account]; ok && (e.retryAt.IsZero() || now.Before(e.retryAt)) {
+		return e.key, nil
 	}
+	key, inKeychain, err := resolveMCPKey(dbPath, account, allowCreate)
+	if err != nil {
+		return nil, err
+	}
+	e := mcpKeyEntry{key: key}
+	if !inKeychain {
+		e.retryAt = now.Add(mcpKeyRetry)
+	}
+	mcpKeyCache[account] = e
+	return key, nil
+}
+
+// resolveMCPKey reads, migrates or creates the key and reports whether the
+// keychain holds it; mcpKeyMu must be held.
+func resolveMCPKey(dbPath, account string, allowCreate bool) ([]byte, bool, error) {
 	enc, kerr := keyringGet(mcpKeyringService, account)
 	if kerr == nil {
 		key, err := base64.StdEncoding.DecodeString(enc)
 		if err != nil || len(key) != mcpKeyBytes {
-			return nil, errMCPKeyInvalid
+			return nil, false, errMCPKeyInvalid
 		}
-		return key, nil
+		return key, true, nil
 	}
 	// Only ErrNotFound proves the keychain works and holds no key. Any other
 	// error (locked, no dbus) means "unknown": never write to it, or a key that
@@ -131,37 +193,38 @@ func readMCPKey(dbPath string, allowCreate bool) ([]byte, error) {
 	key, err := os.ReadFile(keyPath)
 	if err == nil {
 		if len(key) != mcpKeyBytes {
-			return nil, errMCPKeyInvalid
+			return nil, false, errMCPKeyInvalid
 		}
 		// Migrate: remove the file only after the keychain accepted the key.
 		if save(key) {
 			os.Remove(keyPath)
+			return key, true, nil
 		}
-		return key, nil
+		return key, false, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) || !allowCreate {
-		return nil, errMCPKeyUnavailable
+		return nil, false, errMCPKeyUnavailable
 	}
 	newKey := make([]byte, mcpKeyBytes)
 	if _, err := rand.Read(newKey); err != nil {
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
 	if save(newKey) {
-		return newKey, nil
+		return newKey, true, nil
 	}
 	logs.Warn("store", "OS keychain unavailable; MCP credential key kept in "+keyPath)
 	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
 	if _, err := f.Write(newKey); err != nil {
 		f.Close()
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
 	if err := f.Close(); err != nil {
-		return nil, errMCPKeyCreate
+		return nil, false, errMCPKeyCreate
 	}
-	return newKey, nil
+	return newKey, false, nil
 }
 
 func mcpAAD(profileID, accountRef string) []byte {

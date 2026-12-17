@@ -219,11 +219,14 @@ func deleteOrphanedRows(s *store.Store, connectionID string, validTableIDs map[s
 	if err != nil {
 		return
 	}
+	var orphans []string
 	for _, id := range ids {
 		if !validTableIDs[id] {
-			_ = s.DeleteEmbedding(connectionID, id)
-			_ = s.DeleteEmbeddingVector(connectionID, id)
+			orphans = append(orphans, id)
 		}
+	}
+	if err := s.DeleteEmbeddings(connectionID, orphans); err != nil {
+		logs.Warn("ai-indexer", fmt.Sprintf("prune %d orphaned rows: %v", len(orphans), err))
 	}
 }
 
@@ -265,6 +268,31 @@ func connectionSpace(s *store.Store, connectionID string) (string, error) {
 	return space, nil
 }
 
+// embeddingBatchSize is how many texts go in one /embeddings request. It
+// keeps a request well under provider input limits (OpenAI allows 2048
+// inputs and 300k tokens) for schema texts of a few hundred tokens each.
+const embeddingBatchSize = 64
+
+// remoteEmbedBatch embeds one batch in a single request. A server that
+// rejects array input is retried one text per request, so batching never
+// turns a working provider into a local-hash fallback.
+func remoteEmbedBatch(ctx context.Context, provider string, config ProviderConfig, texts []string, model string) ([][]float64, error) {
+	vectors, err := RemoteEmbeddings(ctx, provider, config, texts, model)
+	if err == nil || len(texts) == 1 || ctx.Err() != nil {
+		return vectors, err
+	}
+	logs.Debug("ai-indexer", fmt.Sprintf("%s/%s batch embedding failed (%v); retrying one text per request", provider, model, err))
+	vectors = make([][]float64, 0, len(texts))
+	for _, text := range texts {
+		vec, err := RemoteEmbedding(ctx, provider, config, text, model)
+		if err != nil {
+			return nil, err
+		}
+		vectors = append(vectors, vec)
+	}
+	return vectors, nil
+}
+
 // embedTexts embeds texts in one space. It uses the provider's remote model
 // when it has one and every call succeeds with the same dimension; otherwise
 // it uses the local hash for all texts, so a batch never mixes spaces.
@@ -272,16 +300,20 @@ func embedTexts(ctx context.Context, provider string, config ProviderConfig, tex
 	if model := DefaultEmbeddingModel(provider); model != "" {
 		vectors := make([][]float64, 0, len(texts))
 		var failure error
-		for _, text := range texts {
-			vec, err := RemoteEmbedding(ctx, provider, config, text, model)
-			if err == nil && len(vectors) > 0 && len(vec) != len(vectors[0]) {
-				err = fmt.Errorf("dimension changed from %d to %d", len(vectors[0]), len(vec))
-			}
+		for start := 0; start < len(texts) && failure == nil; start += embeddingBatchSize {
+			end := min(start+embeddingBatchSize, len(texts))
+			batch, err := remoteEmbedBatch(ctx, provider, config, texts[start:end], model)
 			if err != nil {
 				failure = err
 				break
 			}
-			vectors = append(vectors, vec)
+			for _, vec := range batch {
+				if len(vectors) > 0 && len(vec) != len(vectors[0]) {
+					failure = fmt.Errorf("dimension changed from %d to %d", len(vectors[0]), len(vec))
+					break
+				}
+				vectors = append(vectors, vec)
+			}
 		}
 		if failure == nil {
 			return vectors, remoteSpaceTag(provider, model)
@@ -298,8 +330,11 @@ func embedTexts(ctx context.Context, provider string, config ProviderConfig, tex
 // BuildSchemaIndex embeds changed tables for a connection; returns the count
 // of (re)embedded tables. Unchanged tables are skipped by hash, orphaned rows
 // are pruned, and all of a connection's vectors stay in one embedding space.
+// Schema metadata is read with describeSchemas (a few queries per schema on
+// adapters that support it). New and changed rows commit in one
+// transaction; orphan pruning commits in its own transaction afterwards.
 func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAdapter, connectionID, provider string, config ProviderConfig, force bool) (int, error) {
-	schemas, err := adapter.ListSchemas(ctx, nil)
+	tables, err := describeSchemas(ctx, adapter)
 	if err != nil {
 		return 0, err
 	}
@@ -308,27 +343,13 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 		enriched string
 		hash     string
 	}
-	var items []item
-	for _, schema := range schemas {
-		tables, err := adapter.ListTables(ctx, &schema.Name)
-		if err != nil {
-			return 0, err
-		}
-		for _, table := range tables {
-			columns, err := adapter.GetTableColumns(ctx, table.ID)
-			if err != nil {
-				return 0, err
-			}
-			indexes, err := adapter.GetTableIndexes(ctx, table.ID)
-			if err != nil {
-				return 0, err
-			}
-			items = append(items, item{
-				tableID:  table.ID,
-				enriched: buildEnrichedText(table, columns, indexes),
-				hash:     computeTableHash(table, columns, indexes),
-			})
-		}
+	items := make([]item, 0, len(tables))
+	for _, t := range tables {
+		items = append(items, item{
+			tableID:  t.Table.ID,
+			enriched: buildEnrichedText(t.Table, t.Columns, t.Indexes),
+			hash:     computeTableHash(t.Table, t.Columns, t.Indexes),
+		})
 	}
 	if len(items) == 0 {
 		return 0, nil
@@ -390,15 +411,17 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 		vectors, _ = embedTexts(ctx, "", config, texts)
 	}
 
+	writes := make([]store.EmbeddingWrite, len(toEmbed))
 	for i, it := range toEmbed {
-		_ = s.DeleteEmbedding(connectionID, it.tableID)
-		_ = s.DeleteEmbeddingVector(connectionID, it.tableID)
-		if err := s.UpsertEmbedding(connectionID, it.tableID, it.enriched, storedHash(it.hash, tag)); err != nil {
-			return 0, err
+		writes[i] = store.EmbeddingWrite{
+			TableID: it.tableID,
+			DDL:     it.enriched,
+			Hash:    storedHash(it.hash, tag),
+			Vector:  floatsToBlob(vectors[i]),
 		}
-		if err := s.UpsertEmbeddingVector(connectionID, it.tableID, floatsToBlob(vectors[i])); err != nil {
-			return 0, err
-		}
+	}
+	if err := s.ReplaceEmbeddings(connectionID, writes); err != nil {
+		return 0, err
 	}
 
 	if !force {

@@ -235,11 +235,14 @@ func TestMCPRecords(t *testing.T) {
 
 func TestEmbeddings(t *testing.T) {
 	s := openTemp(t)
-	if err := s.UpsertEmbedding("c1", "t1", "CREATE TABLE t1()", "h1"); err != nil {
+	if err := s.ReplaceEmbeddings("c1", []EmbeddingWrite{
+		{TableID: "t1", DDL: "CREATE TABLE t1()", Hash: "h1", Vector: []byte{1}},
+		{TableID: "t2", DDL: "CREATE TABLE t2()", Hash: "h2", Vector: []byte{2}},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpsertEmbedding("c1", "t2", "CREATE TABLE t2()", "h2"); err != nil {
-		t.Fatal(err)
+	if rows, err := s.ListEmbeddingVectors("c1"); err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
 	}
 	refs, err := s.ListEmbeddingRefs("c1")
 	if err != nil || len(refs) != 2 {
@@ -252,11 +255,14 @@ func TestEmbeddings(t *testing.T) {
 	if n, _ := s.CountEmbeddings("c1"); n != 2 {
 		t.Errorf("count = %d", n)
 	}
-	if err := s.DeleteEmbedding("c1", "t1"); err != nil {
+	if err := s.DeleteEmbeddings("c1", []string{"t1"}); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := s.CountEmbeddings("c1"); n != 1 {
 		t.Error("delete failed")
+	}
+	if rows, _ := s.ListEmbeddingVectors("c1"); len(rows) != 1 || rows[0].TableID != "t2" {
+		t.Errorf("vectors after delete: %+v", rows)
 	}
 	if err := s.DeleteAllEmbeddings(); err != nil {
 		t.Fatal(err)
