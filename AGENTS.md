@@ -213,6 +213,9 @@ Key facts:
 - Releases are triggered by tags matching `v*`
 - `workflow_dispatch` expects an existing tag input
 - The workflow creates a draft GitHub release, builds per-OS binaries via `wails build` (macOS universal `.app` zip, Linux amd64 tarball, Windows amd64 `.exe`), then uploads assets
+- The macOS `.app` is signed ad hoc (`codesign --sign -`) before it is zipped and put in the DMG
+- The publish job also uploads `latest.json` (each platform's download URL and sha256, written by `.github/scripts/write-latest-json.sh`) and the one-command installers `distribution/install.sh` and `distribution/install.ps1`; they install from `releases/latest/download`, so they reach a release only once its draft is published and it is not a prerelease
+- `bash distribution/install.test.sh` runs `install.sh` on Linux against a fake local release
 - GitHub still adds source archives automatically; those are not the installable app bundles
 
 Typical release flow:

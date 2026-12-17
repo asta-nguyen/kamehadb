@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **One-command install** — `curl -fsSL https://github.com/asta-nguyen/kamehadb/releases/latest/download/install.sh | sh` installs or updates KamehaDB on macOS and Linux, and `irm …/install.ps1 | iex` on Windows. The scripts check the download's sha256 against the release's `latest.json`. The macOS app is now signed ad hoc, so the installed copy opens without a Gatekeeper prompt.
+
 ### Changed
 
 - **Redis Console discovery** — the Redis key browser has an **Open Redis Console** button, and the console shows the platform's correct Run shortcut.
