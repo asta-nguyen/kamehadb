@@ -86,17 +86,45 @@ func SetKeyringHooksForTest(get func(service, user string) (string, error), set 
 	if set != nil {
 		keyringSet = set
 	}
+	clear(mcpKeyCache)
 	mcpKeyMu.Unlock()
 	return func() {
 		mcpKeyMu.Lock()
 		keyringGet, keyringSet = origGet, origSet
+		clear(mcpKeyCache)
 		mcpKeyMu.Unlock()
 	}
 }
 
 // mcpKeyMu serialises key lookup/creation: the keychain has no O_EXCL, so two
-// concurrent first-saves could otherwise each create a different key.
+// concurrent first-saves could otherwise each create a different key. It also
+// guards mcpKeyCache.
 var mcpKeyMu sync.Mutex
+
+// mcpKeyCache keeps each resolved vault key in memory, by keychain account,
+// while its store is open. Every secret decrypt needs the key, and a keychain
+// read starts /usr/bin/security on macOS or a D-Bus call on Linux, so reading
+// it once turns ListProfiles and the health loop from one keychain read per
+// secret into none. Failures are not cached: a locked keychain is tried again
+// on the next call. Store.Close drops the entry. (Why)
+var mcpKeyCache = map[string][]byte{}
+
+// mcpKeyAccount is the keychain account for a metadata DB path: absolute, so a
+// relative data dir does not change it.
+func mcpKeyAccount(dbPath string) string {
+	account, err := filepath.Abs(dbPath)
+	if err != nil {
+		return dbPath
+	}
+	return account
+}
+
+// forgetMCPKey drops the cached vault key for dbPath.
+func forgetMCPKey(dbPath string) {
+	mcpKeyMu.Lock()
+	defer mcpKeyMu.Unlock()
+	delete(mcpKeyCache, mcpKeyAccount(dbPath))
+}
 
 // Resolve the vault key without storing it beside SQLite, so a copy of the
 // database directory alone does not expose credentials. The OS keychain is
@@ -106,11 +134,20 @@ func readMCPKey(dbPath string, allowCreate bool) ([]byte, error) {
 	mcpKeyMu.Lock()
 	defer mcpKeyMu.Unlock()
 
-	// Absolute path so a relative data dir does not change the keychain account.
-	account, err := filepath.Abs(dbPath)
-	if err != nil {
-		account = dbPath
+	account := mcpKeyAccount(dbPath)
+	if key, ok := mcpKeyCache[account]; ok {
+		return key, nil
 	}
+	key, err := resolveMCPKey(dbPath, account, allowCreate)
+	if err != nil {
+		return nil, err
+	}
+	mcpKeyCache[account] = key
+	return key, nil
+}
+
+// resolveMCPKey reads, migrates or creates the key; mcpKeyMu must be held.
+func resolveMCPKey(dbPath, account string, allowCreate bool) ([]byte, error) {
 	enc, kerr := keyringGet(mcpKeyringService, account)
 	if kerr == nil {
 		key, err := base64.StdEncoding.DecodeString(enc)

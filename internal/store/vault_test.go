@@ -68,6 +68,9 @@ func TestDecryptFailsClosed(t *testing.T) {
 
 	// Missing key → unavailable (not a decrypt error)
 	os.Remove(dbPath + ".mcp.key")
+	// The vault key is kept in memory once read; drop it to model a run that
+	// has not read the key yet.
+	forgetMCPKey(dbPath)
 	if _, err := decryptMCPCredential(dbPath, fixtureProfileID, fixtureAccount, fixtureStored); !errors.Is(err, errMCPKeyUnavailable) {
 		t.Errorf("missing key: expected errMCPKeyUnavailable, got %v", err)
 	}
@@ -148,6 +151,9 @@ func TestRoundTripAndKeyLifecycle(t *testing.T) {
 
 	// Missing key + existing ciphertext → save must NOT recreate the key.
 	os.Remove(keyPath)
+	// The vault key is kept in memory once read; drop it to model a run that
+	// has not read the key yet.
+	forgetMCPKey(dbPath)
 	if _, err := s.CreateMCPManagedAccount("p2", "ref-2"); err != nil {
 		t.Fatal(err)
 	}
@@ -261,4 +267,64 @@ func TestKeychainErrorDoesNotOverwrite(t *testing.T) {
 	if _, err := os.Stat(dbPath + ".mcp.key"); err != nil {
 		t.Error("expected file fallback key")
 	}
+}
+
+// The vault key is read from the keychain once per open store, not once per
+// decrypt: each keychain read starts a process on macOS or a D-Bus call on
+// Linux. A failed read is not cached, and closing the store forgets the key.
+func TestVaultKeyReadOnceWhileStoreOpen(t *testing.T) {
+	mem := withMemoryKeyring(t)
+	path := filepath.Join(t.TempDir(), "kamehadb.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, kind, password := "cached", "postgres", "pw"
+	created, err := s.CreateProfile(ProfileInput{Name: &name, Kind: &kind, Password: &password})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reads := 0
+	keyringGet = func(_, acct string) (string, error) {
+		reads++
+		if v, ok := mem[acct]; ok {
+			return v, nil
+		}
+		return "", keyring.ErrNotFound
+	}
+	for i := 0; i < 20; i++ {
+		if pw, err := s.GetProfilePassword(created.ID); err != nil || pw != "pw" {
+			t.Fatalf("decrypt %d: %q %v", i, pw, err)
+		}
+	}
+	if reads != 0 {
+		t.Fatalf("keychain read %d times after the key was cached", reads)
+	}
+
+	// After Close the key is read again; a locked keychain is not cached.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	keyringGet = func(_, acct string) (string, error) {
+		reads++
+		if locked {
+			return "", errors.New("keychain locked")
+		}
+		return mem[acct], nil
+	}
+	if _, err := readMCPKey(path, false); !errors.Is(err, errMCPKeyUnavailable) {
+		t.Fatalf("locked keychain: %v", err)
+	}
+	locked = false
+	for i := 0; i < 3; i++ {
+		if _, err := readMCPKey(path, false); err != nil {
+			t.Fatalf("unlocked keychain: %v", err)
+		}
+	}
+	if reads != 2 {
+		t.Fatalf("keychain reads = %d, want 2 (one failed, one cached)", reads)
+	}
+	forgetMCPKey(path)
 }

@@ -117,7 +117,10 @@ func restrictMetadataPerms(dir string) {
 	_ = os.Chmod(clean, 0o700)
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	forgetMCPKey(s.path)
+	return s.db.Close()
+}
 
 // newID produces a 21-char URL-safe id (nanoid-equivalent entropy).
 func newID() string {

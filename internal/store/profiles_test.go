@@ -170,6 +170,9 @@ func TestListProfilesSurvivesUnreadableVaultKey(t *testing.T) {
 
 	// The keychain is gone: reads fail and no key file exists to fall back on.
 	keyringGet = func(string, string) (string, error) { return "", errors.New("keychain locked") }
+	// The vault key is kept in memory once read; drop it to model a run that
+	// has not read the key yet.
+	forgetMCPKey(path)
 
 	profiles, err := s.ListProfiles()
 	if err != nil {
@@ -203,6 +206,9 @@ func TestUpdateProfileSurvivesUnreadableVaultKey(t *testing.T) {
 	// Invalidate the vault key: secret reads fail.
 	originalGet := keyringGet
 	keyringGet = func(string, string) (string, error) { return "", errors.New("keychain locked") }
+	// The vault key is kept in memory once read; drop it to model a run that
+	// has not read the key yet.
+	forgetMCPKey(s.Path())
 
 	// 1. Updating name only must succeed and keep the stored raw secret intact.
 	newName := "Renamed Legacy"
@@ -252,6 +258,9 @@ func TestUpdateProfileFailsWhenVaultKeyUnavailableForNewSecret(t *testing.T) {
 	// Invalidate the vault key: secret writes must fail.
 	originalGet := keyringGet
 	keyringGet = func(string, string) (string, error) { return "", errors.New("keychain locked") }
+	// The vault key is kept in memory once read; drop it to model a run that
+	// has not read the key yet.
+	forgetMCPKey(s.Path())
 	defer func() { keyringGet = originalGet }()
 
 	newConn := "postgres://new-uri"
@@ -318,6 +327,9 @@ func TestProfileReadOnlyIgnoresUnreadableSecrets(t *testing.T) {
 
 	originalGet := keyringGet
 	keyringGet = func(string, string) (string, error) { return "", errors.New("keychain locked") }
+	// The vault key is kept in memory once read; drop it to model a run that
+	// has not read the key yet.
+	forgetMCPKey(s.Path())
 	defer func() { keyringGet = originalGet }()
 
 	readOnly, err := s.ProfileReadOnly(created.ID)
