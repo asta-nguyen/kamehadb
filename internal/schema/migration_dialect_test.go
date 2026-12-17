@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -166,9 +167,30 @@ func TestGenerateMigrationMySQLDefaultOnly(t *testing.T) {
 	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
 		{ID: "db.t", Name: "t", Columns: []ColumnSnapshot{{Name: "c", Type: "text", Nullable: true, Default: &d}}},
 	}}
-	joined := strings.Join(GenerateMigration(CompareSnapshots(before, after), DialectMySQL).Statements, "\n")
-	if !strings.Contains(joined, "ALTER TABLE `db`.`t` ALTER COLUMN `c` SET DEFAULT 'a';") || strings.Contains(joined, "MODIFY") {
+	stmts := GenerateMigration(CompareSnapshots(before, after), DialectMySQL).Statements
+	joined := strings.Join(stmts, "\n")
+	if !slices.Contains(stmts, "ALTER TABLE `db`.`t` ALTER COLUMN `c` SET DEFAULT 'a';") || strings.Contains(joined, "MODIFY") {
 		t.Fatalf("mysql default-only change:\n%s", joined)
+	}
+}
+
+func TestGenerateMigrationClickHouseChangedIndexNotDropped(t *testing.T) {
+	cols := []ColumnSnapshot{{Name: "a", Type: "String"}, {Name: "b", Type: "String"}}
+	before := &SnapshotRecord{ID: "a", CapturedAt: "t1", Tables: []TableSnapshot{
+		{ID: "db.t", Name: "t", Columns: cols, Indexes: []IndexSnapshot{{Name: "idx", Columns: []string{"a"}}}},
+	}}
+	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
+		{ID: "db.t", Name: "t", Columns: cols, Indexes: []IndexSnapshot{{Name: "idx", Columns: []string{"a", "b"}}}},
+	}}
+	stmts := GenerateMigration(CompareSnapshots(before, after), DialectClickHouse).Statements
+	joined := strings.Join(stmts, "\n")
+	if !strings.Contains(joined, "DROP INDEX") {
+		t.Fatalf("expected the drop as a review comment:\n%s", joined)
+	}
+	for _, line := range strings.Split(joined, "\n") {
+		if strings.Contains(line, "DROP INDEX") && !strings.HasPrefix(line, "--") {
+			t.Fatalf("clickhouse index drop runs while its re-create is manual:\n%s", joined)
+		}
 	}
 }
 
