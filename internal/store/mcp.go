@@ -3,9 +3,13 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 )
 
 // MCP managed-account lifecycle states, persisted in
@@ -44,18 +48,29 @@ type MCPManagedAccount struct {
 	State      string `json:"state"`
 }
 
+// Record and field bound into the authenticated data of the sealed token.
+const (
+	mcpSettingsRecord = "mcp_settings"
+	mcpTokenField     = "token"
+)
+
 func (s *Store) GetMCPSettings() (*MCPSettings, error) {
 	var settings MCPSettings
 	var hist int
+	var stored string
 	err := s.db.QueryRow(`SELECT port, token, history_enabled FROM mcp_settings WHERE id = 1`).
-		Scan(&settings.Port, &settings.Token, &hist)
+		Scan(&settings.Port, &stored, &hist)
 	if err == sql.ErrNoRows {
 		token, err := newMcpToken()
 		if err != nil {
 			return nil, err
 		}
+		sealed, err := s.encryptSecret(mcpSettingsRecord, mcpTokenField, token)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := s.db.Exec(`INSERT INTO mcp_settings (id, port, token, history_enabled) VALUES (1, ?, ?, 1)`,
-			MCPDefaultPort, token); err != nil {
+			MCPDefaultPort, sealed); err != nil {
 			return nil, err
 		}
 		return &MCPSettings{Port: MCPDefaultPort, Token: token, HistoryEnabled: true}, nil
@@ -63,8 +78,51 @@ func (s *Store) GetMCPSettings() (*MCPSettings, error) {
 	if err != nil {
 		return nil, err
 	}
+	if settings.Token, err = s.openMCPToken(stored); err != nil {
+		return nil, err
+	}
 	settings.HistoryEnabled = (hist == 1)
 	return &settings, nil
+}
+
+// openMCPToken returns the plaintext MCP bearer token, sealing it in place
+// the first time a legacy plaintext token is read. (What)
+//
+// The token used to be stored in plaintext next to the vault-encrypted
+// secrets. It is a random credential the app can always issue again, so a
+// token that no longer decrypts (vault key lost or reset) is replaced rather
+// than locking the MCP server out; clients then need the new token. (Why)
+func (s *Store) openMCPToken(stored string) (string, error) {
+	if !s.secretsEncrypted {
+		return stored, nil
+	}
+	if !strings.HasPrefix(stored, secretFormatVersion+".") {
+		if sealed, err := s.encryptSecret(mcpSettingsRecord, mcpTokenField, stored); err == nil {
+			if _, err := s.db.Exec(`UPDATE mcp_settings SET token = ? WHERE id = 1`, sealed); err != nil {
+				return "", err
+			}
+		} else {
+			logs.Warn("store", "MCP token left unencrypted: "+err.Error())
+		}
+		return stored, nil
+	}
+	token, err := s.decryptSecret(mcpSettingsRecord, mcpTokenField, stored)
+	if err == nil {
+		return token, nil
+	}
+	// A missing key that also protects saved passwords is more likely a
+	// locked keychain than a lost one: report it, so a retry can succeed and
+	// clients keep their token. Only a key nothing else depends on, or a
+	// token the key cannot open, is replaced. (How)
+	if errors.Is(err, errMCPKeyUnavailable) {
+		if others, cerr := s.hasStoredCiphertext(); cerr != nil || others {
+			return "", err
+		}
+	} else if !errors.Is(err, errSecretDecrypt) && !errors.Is(err, errMCPKeyInvalid) {
+		return "", err
+	}
+	logs.Warn("store", "MCP token could not be decrypted; issuing a new one")
+	return s.RotateMCPToken()
 }
 
 func (s *Store) UpdateMCPPort(port int64) (*MCPSettings, error) {
@@ -82,7 +140,11 @@ func (s *Store) RotateMCPToken() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.db.Exec(`UPDATE mcp_settings SET token = ? WHERE id = 1`, token); err != nil {
+	sealed, err := s.encryptSecret(mcpSettingsRecord, mcpTokenField, token)
+	if err != nil {
+		return "", err
+	}
+	if _, err := s.db.Exec(`UPDATE mcp_settings SET token = ? WHERE id = 1`, sealed); err != nil {
 		return "", err
 	}
 	return token, nil
