@@ -147,3 +147,25 @@ func TestResolveDialect(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareSnapshotsSeesDefaultKindChange(t *testing.T) {
+	def := "CURRENT_TIMESTAMP"
+	mk := func(kind string) *SnapshotRecord {
+		c := col("note", "varchar(20)", true, false)
+		c.Default, c.DefaultKind = &def, kind
+		return &SnapshotRecord{Tables: []TableSnapshot{{ID: "db.t", Name: "t", Schema: "db", Columns: []ColumnSnapshot{c}}}}
+	}
+	diff := CompareSnapshots(mk("literal"), mk("expression"))
+	if diff.Stats.ColumnChanges != 1 {
+		t.Fatalf("kind change not seen: %+v", diff.Stats)
+	}
+	m := GenerateMigration(diff, DialectMySQL)
+	sql := strings.Join(m.Statements, "\n")
+	if !strings.Contains(sql, "DEFAULT CURRENT_TIMESTAMP") || strings.Contains(sql, "'CURRENT_TIMESTAMP'") {
+		t.Fatalf("migration:\n%s", sql)
+	}
+	// A snapshot from before kinds were recorded is not a change.
+	if d := CompareSnapshots(mk(""), mk("literal")); d.Stats.ColumnChanges != 0 {
+		t.Fatalf("legacy snapshot flagged: %+v", d.Stats)
+	}
+}

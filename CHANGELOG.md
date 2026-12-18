@@ -43,11 +43,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **MCP account setup on macOS** — creating and revoking managed read-only accounts now uses in-app confirmation dialogs instead of WebView prompts that could silently cancel the operation.
 - **Landing page on phones** — the footer no longer overflows the viewport, a menu button exposes Features/Download/Changelog/Team (the home page now uses the same nav as the other pages), the 3D hero is skipped on small screens, and the schema diagram pans sideways instead of overlapping and clipping its tables.
 - **Landing page readability and accessibility** — the always-dark hero terminal is legible in light mode, amber buttons use dark text (white was 2.15:1), engine card text and footer links are larger and higher contrast, motion respects `prefers-reduced-motion`, and a skip-to-content link was added.
-- **Schema migration SQL** — MySQL string defaults are quoted again (expression defaults such as `CURRENT_TIMESTAMP` or `(uuid())` stay as expressions), a TEXT/BLOB/JSON default is written as an expression, a line break in a table or column name can no longer end a `--` comment early, and an Oracle `NUMBER` without precision is flagged for review instead of becoming `NUMBER(0)`.
-- **SQLite file names with a colon** — a relative path such as `a:b.db` opens the file instead of being read as a URI scheme.
+- **Schema migration SQL** — MySQL string defaults are quoted again (expression defaults such as `CURRENT_TIMESTAMP` or `(uuid())` stay as expressions), a TEXT/BLOB/JSON default is written as an expression, defaults from snapshots taken before this release and from MariaDB keep their meaning, a column whose default changes only between text and expression shows as changed, a line break in a table or column name can no longer end a `--` comment early, and an Oracle `NUMBER` without precision is flagged for review instead of becoming `NUMBER(0)`.
+- **SQLite file names with a colon** — a relative path such as `a:b.db` opens the file instead of being read as a URI scheme, and a Windows drive-relative path such as `C:data.db` keeps pointing at the same file.
 - **Install script paths** — the Linux desktop entry quotes the install path, so a data directory with spaces, quotes or `$` still launches the app.
 - **mongosh install race** — opening a Mongo shell while the bundled mongosh is still installing waits for the install instead of starting a half-written copy.
-- **AI schema index** — changing the embedding endpoint (Base URL) or model dimension rebuilds the index instead of mixing vectors, a one-item embedding batch is retried correctly, and editing a connection while an index build starts can no longer leave the old schema marked current.
+- **AI schema index** — changing the embedding endpoint (Base URL) or model dimension rebuilds the index instead of mixing vectors (also when the model returns vectors of a new size under the same name), a one-item embedding batch is retried correctly, and editing a connection while an index build starts can no longer leave the old schema marked current.
 - **Connection test** — a result is cleared when a field that changes the connection is edited, credentials in driver errors are redacted, a test of a saved profile uses its saved host and port for fields the request leaves out, a cleared saved password is not used, and switching a saved profile to MongoDB or a file database tests the typed values without reading the saved password.
 - **Saved password and socket paths** — a case-only change to a Unix socket path now counts as a new server and asks for the password again.
 - **AI settings save errors** — a failed save (for example a changed Base URL whose saved key no longer applies) now shows the error instead of doing nothing.
@@ -56,7 +56,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **SQLite row estimate** — a table with rowids near the 64-bit limit no longer shows a negative row count.
 - **Health check limit** — a probe that runs past its timeout keeps its place in the limit of 8, so a slow server cannot cause more than 8 probes at once.
 - **MCP token migration** — sealing a legacy plaintext token can no longer put the old token back over a newly rotated one.
-- **Mongo shell after editing a connection** — saving new connection details restarts a shell that has exited.
+- **Mongo shell after editing a connection** — saving new connection details restarts a shell that has exited and leaves a running shell and its screen alone; a shell that finishes starting after its tab was closed is stopped without replacing the tab's newer session.
 
 ---
 

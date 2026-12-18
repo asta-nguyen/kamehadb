@@ -12,7 +12,8 @@ type ColumnSnapshot struct {
 	Nullable bool    `json:"nullable"`
 	Default  *string `json:"default"`
 	// DefaultKind is "literal" or "expression" when Default is the raw text a
-	// catalog reports (MySQL), and empty when Default is already SQL.
+	// catalog reports (MySQL), "sql" when it is already SQL (MariaDB), and
+	// empty for other engines and snapshots taken before v2.2.0.
 	DefaultKind string `json:"defaultKind,omitempty"`
 	PrimaryKey  bool   `json:"primaryKey"`
 }

@@ -207,8 +207,20 @@ func TestMySQLDefaultFromCatalog(t *testing.T) {
 		{"char(36)", "expression", "uuid()", "(uuid())"},
 		{"text", "expression", `_utf8mb4\'a\'`, "(_utf8mb4'a')"},
 		{"json", "expression", "json_array()", "(json_array())"},
+		{"varchar(40)", "literal", "CURRENT_TIMESTAMP", "'CURRENT_TIMESTAMP'"},
+		{"varchar(10)", "literal", "b'1'", "'b''1'''"},
+		{"varchar(20)", "sql", "'pending'", "'pending'"},
+		{"char(36)", "sql", "uuid()", "uuid()"},
+		{"text", "sql", "'a'", "('a')"},
+		// Snapshots from before v2.2.0 have no kind.
 		{"varchar(20)", "", "'pending'", "'pending'"},
 		{"text", "", "'a'", "('a')"},
+		{"varchar(20)", "", "pending", "'pending'"},
+		{"varchar(20)", "", "NULL", "NULL"},
+		{"int", "", "0", "0"},
+		{"timestamp", "", "CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP"},
+		{"timestamp", "", "current_timestamp()", "current_timestamp()"},
+		{"char(36)", "", "uuid()", "(uuid())"},
 	}
 	for _, tc := range cases {
 		raw := tc.raw
@@ -242,17 +254,39 @@ func TestGenerateMigrationCommentLinesStayComments(t *testing.T) {
 	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
 		{ID: "main.t", Name: "t", Columns: []ColumnSnapshot{{Name: name, Type: "INTEGER"}, {Name: cr, Type: "INTEGER"}}},
 	}}
-	for _, dialect := range []string{DialectSQLite, DialectClickHouse} {
-		stmts := GenerateMigration(CompareSnapshots(before, after), dialect).Statements
+	// ClickHouse writes a comment for an added index, so the name goes there.
+	chBefore := &SnapshotRecord{ID: "a", CapturedAt: "t1", Tables: []TableSnapshot{
+		{ID: "db.t", Name: "t", Schema: "db", Columns: []ColumnSnapshot{{Name: name, Type: "String"}}},
+	}}
+	chAfter := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
+		{
+			ID: "db.t", Name: "t", Schema: "db", Columns: []ColumnSnapshot{{Name: name, Type: "String"}},
+			Indexes: []IndexSnapshot{{Name: name, Columns: []string{name}}},
+		},
+	}}
+	cases := []struct {
+		dialect       string
+		before, after *SnapshotRecord
+	}{
+		{DialectSQLite, before, after},
+		{DialectClickHouse, chBefore, chAfter},
+	}
+	for _, tc := range cases {
+		stmts := GenerateMigration(CompareSnapshots(tc.before, tc.after), tc.dialect).Statements
+		commented := false
 		for _, st := range stmts {
-			if !strings.HasPrefix(st, "--") {
+			if !strings.HasPrefix(st, "--") || !strings.Contains(st, "SELECT 1") {
 				continue
 			}
+			commented = true
 			for _, line := range strings.FieldsFunc(st, func(r rune) bool { return r == '\n' || r == '\r' }) {
 				if !strings.HasPrefix(line, "--") {
-					t.Fatalf("%s: comment line runs as SQL: %q in\n%s", dialect, line, strings.Join(stmts, "\n"))
+					t.Fatalf("%s: comment line runs as SQL: %q in\n%s", tc.dialect, line, strings.Join(stmts, "\n"))
 				}
 			}
+		}
+		if !commented {
+			t.Fatalf("%s: no review comment carries the name:\n%s", tc.dialect, strings.Join(stmts, "\n"))
 		}
 	}
 	if !strings.Contains(strings.Join(GenerateMigration(CompareSnapshots(before, after), DialectSQLite).Statements, "\n"), "-- SELECT 1; --") {
@@ -268,10 +302,18 @@ func TestGenerateMigrationOracleBareNumberIsReviewed(t *testing.T) {
 		{ID: "APP.T", Name: "T", Columns: []ColumnSnapshot{{Name: "AMOUNT", Type: "NUMBER", Nullable: true}}},
 	}}
 	stmts := GenerateMigration(CompareSnapshots(before, after), DialectOracle).Statements
+	reviewed := false
 	for _, st := range stmts {
-		if strings.Contains(st, "MODIFY") && !strings.HasPrefix(st, "--") {
+		if !strings.Contains(st, "MODIFY") {
+			continue
+		}
+		if !strings.HasPrefix(st, "--") {
 			t.Fatalf("bare NUMBER modify runs unreviewed:\n%s", strings.Join(stmts, "\n"))
 		}
+		reviewed = strings.Contains(st, "AMOUNT")
+	}
+	if !reviewed {
+		t.Fatalf("the NUMBER change is missing from the migration:\n%s", strings.Join(stmts, "\n"))
 	}
 	if !incompleteType(DialectOracle, "NUMBER") || incompleteType(DialectOracle, "NUMBER(10,2)") {
 		t.Fatal("bare NUMBER must be incomplete and NUMBER(p,s) complete")

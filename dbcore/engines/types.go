@@ -82,12 +82,14 @@ type ColumnForeignKey struct {
 	Column string `json:"column"`
 }
 
-// DefaultLiteral and DefaultExpression are ColumnInfo.DefaultKind values. A
-// provider sets them where the catalog reports Default as raw text rather
-// than SQL (MySQL); an empty kind means Default is already SQL.
+// DefaultLiteral, DefaultExpression and DefaultSQL are ColumnInfo.DefaultKind
+// values. MySQL reports Default as raw text, a literal or an expression;
+// MariaDB reports it as SQL. Other engines, and snapshots taken before
+// v2.2.0, leave the kind empty.
 const (
 	DefaultLiteral    = "literal"
 	DefaultExpression = "expression"
+	DefaultSQL        = "sql"
 )
 
 type ColumnInfo struct {

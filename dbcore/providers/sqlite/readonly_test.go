@@ -90,6 +90,7 @@ func TestURIPath(t *testing.T) {
 		{"windows", "C:/Users/x.db", "/C:/Users/x.db"},
 		{"windows", `C:\Users\x.db`, "/C:/Users/x.db"},
 		{"windows", "rel/x.db", "rel/x.db"},
+		{"windows", "C:foo.db", "C:foo.db"},
 	} {
 		if got := uriPathFor(tc.goos, tc.in); got != tc.want {
 			t.Errorf("uriPathFor(%q, %q) = %q, want %q", tc.goos, tc.in, got, tc.want)

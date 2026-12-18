@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -418,7 +419,7 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 		for _, it := range toEmbed {
 			redo[it.tableID] = true
 		}
-		if dim, ok := keptDimension(s, connectionID, redo); ok && dim != len(vectors[0]) {
+		if dim, ok := keptDimensionMismatch(s, connectionID, redo, len(vectors[0])); ok {
 			logs.Info("ai-indexer", fmt.Sprintf("embedding dimension changed from %d to %d; re-embedding all tables of the connection", dim, len(vectors[0])))
 			toEmbed = items
 			texts = texts[:0]
@@ -461,16 +462,18 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 	return len(toEmbed), nil
 }
 
-// keptDimension returns the dimension of a stored vector that this build
-// keeps (a table not in redo), if there is one.
-func keptDimension(s *store.Store, connectionID string, redo map[string]bool) (int, bool) {
+// keptDimensionMismatch reports the dimension of a stored vector that this
+// build keeps (a table not in redo) and that differs from dim, if any. Every
+// kept row is checked, since one row of another size is enough to break the
+// search for the whole connection.
+func keptDimensionMismatch(s *store.Store, connectionID string, redo map[string]bool, dim int) (int, bool) {
 	rows, err := s.ListEmbeddingVectors(connectionID)
 	if err != nil {
 		return 0, false
 	}
 	for _, r := range rows {
-		if !redo[r.TableID] {
-			return len(blobToFloats(r.Blob)), true
+		if n := len(blobToFloats(r.Blob)); !redo[r.TableID] && n != dim {
+			return n, true
 		}
 	}
 	return 0, false
@@ -505,6 +508,12 @@ func embedQuery(ctx context.Context, space, provider string, config ProviderConf
 // SearchRelevantSchema embeds the query in the same space as the stored
 // vectors and returns the top-K nearest tables. It returns no hits when the
 // query cannot be embedded in that space; callers then use the full schema.
+// ErrIndexDimension means the stored vectors are not the size the provider
+// now returns, as when a model is replaced under the same name. A build of an
+// unchanged schema embeds nothing and so cannot notice; the caller rebuilds
+// the whole index. (Why)
+var ErrIndexDimension = errors.New("stored schema vectors do not match the embedding size")
+
 func SearchRelevantSchema(ctx context.Context, s *store.Store, connectionID, query, provider string, config ProviderConfig, topK int) ([]SchemaSearchHit, error) {
 	space, err := connectionSpace(s, connectionID)
 	if err != nil || space == "" {
@@ -530,6 +539,9 @@ func SearchRelevantSchema(ctx context.Context, s *store.Store, connectionID, que
 		}
 		d := l2Distance(queryVec, vec)
 		hits = append(hits, hit{SchemaSearchHit{TableID: r.TableID, DDL: r.DDL, Score: 1 - d}, d})
+	}
+	if len(hits) == 0 && len(rows) > 0 {
+		return nil, ErrIndexDimension
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].dist < hits[j].dist })
 	if len(hits) > topK {

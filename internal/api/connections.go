@@ -60,9 +60,13 @@ type ConnectionsService struct {
 	// onCacheClear mirrors clearConnectionCache — wired to SqlService's
 	// cache in main.go.
 	onCacheClear func(connectionID string)
-	// onRetired runs after the cached adapter is closed. The AI index is
-	// invalidated here as well as in onCacheClear, because a build that starts
-	// between the two would read the old adapter and still be marked current.
+	// onRetired runs once the cached adapter is retired: it is out of the
+	// cache, so every later Get builds one from the saved profile, though the
+	// old pool may still be closing. The AI index is invalidated here as well
+	// as in onCacheClear, because a build that starts between the two would
+	// read the old adapter and still be marked current. Waiting for the old
+	// pool to close is not needed for that and would hold the save on slow
+	// queries. (Why)
 	onRetired func(connectionID string)
 
 	inflightMu sync.Mutex

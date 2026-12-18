@@ -137,17 +137,36 @@ var (
 	mysqlNowDefault = regexp.MustCompile(`(?i)^(current_timestamp|now|localtime|localtimestamp)(\(\d*\))?$`)
 	mysqlBitLiteral = regexp.MustCompile(`(?i)^b'[01]*'$`)
 	mysqlNumeric    = regexp.MustCompile(`(?i)^(tinyint|smallint|mediumint|int|integer|bigint|decimal|dec|numeric|fixed|float|double|real|year)\b`)
+	mysqlTemporal   = regexp.MustCompile(`(?i)^(timestamp|datetime|date|time)\b`)
+	mysqlBitType    = regexp.MustCompile(`(?i)^bit\b`)
+	mysqlFuncCall   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\s*\(.*\)$`)
 	// TEXT, BLOB, JSON and spatial columns take a default only as a
 	// parenthesized expression (MySQL 8.0.13+).
 	mysqlExprOnly = regexp.MustCompile(`(?i)^(tinytext|text|mediumtext|longtext|tinyblob|blob|mediumblob|longblob|json|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection|geomcollection)\b`)
 )
 
-// mysqlDefault writes a column default as MySQL DDL. With a DefaultKind the
-// snapshot holds what INFORMATION_SCHEMA reports: a literal unquoted, an
-// expression with its quotes backslash-escaped. Without one (older snapshots,
-// MariaDB) the default is already SQL.
+// mysqlDefault writes a column default as MySQL DDL from what the snapshot
+// holds (see ColumnSnapshot.DefaultKind). (What)
+//
+// MySQL reports a literal unquoted and an expression with its quotes
+// backslash-escaped. A literal that only looks like CURRENT_TIMESTAMP, a bit
+// value or a number stays a string unless the column type takes it, so a
+// VARCHAR default 'CURRENT_TIMESTAMP' is not turned into an expression.
+// Snapshots from before v2.2.0 carry no kind and hold MySQL's raw text, or
+// MariaDB's SQL: quoted, NULL, numeric, temporal, bit and function-call
+// values are kept as SQL and any other bare text is quoted, since an
+// unquoted string literal is by far the common case there. (Why / How)
 func mysqlDefault(c *ColumnSnapshot) string {
 	raw := *c.Default
+	temporal := mysqlTemporal.MatchString(c.Type)
+	keepsLiteral := func(v string) bool {
+		return (temporal && mysqlNowDefault.MatchString(v)) ||
+			(mysqlBitType.MatchString(c.Type) && mysqlBitLiteral.MatchString(v)) ||
+			(mysqlNumeric.MatchString(c.Type) && isNumber(v))
+	}
+	quote := func(v string) string {
+		return "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(v) + "'"
+	}
 	var def string
 	switch c.DefaultKind {
 	case "expression":
@@ -156,16 +175,23 @@ func mysqlDefault(c *ColumnSnapshot) string {
 			def = "(" + def + ")"
 		}
 	case "literal":
-		switch {
-		case mysqlNowDefault.MatchString(raw), mysqlBitLiteral.MatchString(raw):
+		if keepsLiteral(raw) {
 			def = raw
-		case mysqlNumeric.MatchString(c.Type) && isNumber(raw):
-			def = raw
-		default:
-			def = "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(raw) + "'"
+		} else {
+			def = quote(raw)
 		}
-	default:
+	case "sql":
 		def = raw
+	default:
+		switch {
+		case strings.HasPrefix(raw, "'"), strings.HasPrefix(raw, "("), strings.EqualFold(raw, "NULL"),
+			isNumber(raw), mysqlBitLiteral.MatchString(raw), mysqlNowDefault.MatchString(raw):
+			def = raw
+		case mysqlFuncCall.MatchString(raw):
+			def = "(" + raw + ")"
+		default:
+			def = quote(raw)
+		}
 	}
 	if mysqlExprOnly.MatchString(c.Type) && !strings.HasPrefix(def, "(") {
 		def = "(" + def + ")"

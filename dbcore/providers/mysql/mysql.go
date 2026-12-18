@@ -275,10 +275,10 @@ func (a *Adapter) ListTables(ctx context.Context, schema *string) ([]engines.Tab
 
 // defaultKind says how to read COLUMN_DEFAULT. MySQL reports a literal
 // default unquoted (pending, not 'pending') and marks an expression default
-// DEFAULT_GENERATED in EXTRA; MariaDB already reports SQL, so it gets no kind.
+// DEFAULT_GENERATED in EXTRA; MariaDB already reports SQL.
 func defaultKind(isMariaDB bool, extra string) string {
 	if isMariaDB {
-		return ""
+		return engines.DefaultSQL
 	}
 	if strings.Contains(strings.ToUpper(extra), "DEFAULT_GENERATED") {
 		return engines.DefaultExpression

@@ -168,7 +168,7 @@ func TestInvalidateConnectionRetiresAdapterBeforeOnRetired(t *testing.T) {
 	svc.onCacheClear = func(string) { order = append(order, "clear") }
 	svc.onRetired = func(id string) {
 		if db.Has(id) {
-			t.Error("onRetired ran while the old adapter was still cached")
+			t.Error("onRetired ran while later Gets could still get the old adapter")
 		}
 		order = append(order, "retired")
 	}

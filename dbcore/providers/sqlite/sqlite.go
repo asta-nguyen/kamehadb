@@ -135,7 +135,10 @@ func uriPathFor(goos, path string) string {
 	p := filepath.ToSlash(path)
 	if goos == "windows" {
 		p = strings.ReplaceAll(p, `\`, "/")
-		if len(p) >= 2 && p[1] == ':' && isDriveLetter(p[0]) {
+		// Only an absolute drive path gets the URI's leading slash. A
+		// drive-relative one (C:foo.db) stays as typed, since "/C:foo.db"
+		// names another file. (Why)
+		if len(p) >= 3 && p[1] == ':' && p[2] == '/' && isDriveLetter(p[0]) {
 			p = "/" + p
 		}
 	}

@@ -40,7 +40,7 @@ export type ColumnInfo = {
   type: string;
   nullable: boolean;
   default: string | null;
-  defaultKind?: 'literal' | 'expression';
+  defaultKind?: 'literal' | 'expression' | 'sql';
   primaryKey: boolean;
   foreignKey?: {
     schema?: string;

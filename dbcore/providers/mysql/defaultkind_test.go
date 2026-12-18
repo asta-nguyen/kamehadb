@@ -16,8 +16,8 @@ func TestDefaultKind(t *testing.T) {
 		{false, "on update CURRENT_TIMESTAMP", engines.DefaultLiteral},
 		{false, "DEFAULT_GENERATED", engines.DefaultExpression},
 		{false, "DEFAULT_GENERATED on update CURRENT_TIMESTAMP", engines.DefaultExpression},
-		{true, "", ""},
-		{true, "DEFAULT_GENERATED", ""},
+		{true, "", engines.DefaultSQL},
+		{true, "DEFAULT_GENERATED", engines.DefaultSQL},
 	}
 	for _, tc := range cases {
 		if got := defaultKind(tc.maria, tc.extra); got != tc.want {

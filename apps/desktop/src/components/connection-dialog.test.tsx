@@ -130,7 +130,18 @@ describe('saved password and a changed endpoint', () => {
 
 describe('invalidatesConnectionTest', () => {
   it('clears the result when a field that changes the connection is edited', () => {
-    for (const field of ['host', 'port', 'username', 'password', 'kind', 'ssl', 'connectionString', 'filePath']) {
+    for (const field of [
+      'host',
+      'port',
+      'database',
+      'username',
+      'password',
+      'kind',
+      'ssl',
+      'sslCaCert',
+      'connectionString',
+      'filePath',
+    ]) {
       expect(invalidatesConnectionTest(field)).toBe(true);
     }
   });

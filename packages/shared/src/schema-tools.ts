@@ -4,7 +4,7 @@ export type SchemaColumnSnapshot = {
   readonly nullable: boolean;
   readonly default: string | null;
   /** "literal" or "expression" when `default` is raw catalog text (MySQL). */
-  readonly defaultKind?: 'literal' | 'expression';
+  readonly defaultKind?: 'literal' | 'expression' | 'sql';
   readonly primaryKey: boolean;
 };
 

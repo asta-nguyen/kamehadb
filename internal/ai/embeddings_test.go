@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -437,5 +438,29 @@ func TestSchemaReadsUseDescribeSchema(t *testing.T) {
 	}
 	if dims := vectorDims(t, s, "c"); len(dims) != 1 {
 		t.Fatalf("vectors after drop: %v", dims)
+	}
+}
+
+// A model replaced under the same name returns vectors of another size. An
+// unchanged schema embeds nothing, so search reports it for a full rebuild.
+func TestSearchRelevantSchemaReportsSizeMismatch(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	f := &fakeEmbedServer{dims: 8}
+	srv := f.start(t)
+	cfg := ProviderConfig{Enabled: true, Model: "gpt-4o", BaseURL: srv.URL, APIKey: "k"}
+	a := &fakeAdapter{tables: []string{"users"}}
+	if _, err := BuildSchemaIndex(ctx, s, a, "c", "openai", cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	f.set(16, false)
+	if _, err := SearchRelevantSchema(ctx, s, "c", "users", "openai", cfg, 5); !errors.Is(err, ErrIndexDimension) {
+		t.Fatalf("err = %v, want ErrIndexDimension", err)
+	}
+	if n, err := BuildSchemaIndex(ctx, s, a, "c", "openai", cfg, true); err != nil || n != 1 {
+		t.Fatalf("forced rebuild: n=%d err=%v", n, err)
+	}
+	if hits, err := SearchRelevantSchema(ctx, s, "c", "users", "openai", cfg, 5); err != nil || len(hits) != 1 {
+		t.Fatalf("after rebuild: hits=%d err=%v", len(hits), err)
 	}
 }

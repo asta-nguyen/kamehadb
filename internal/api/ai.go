@@ -442,6 +442,11 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 					// once a build in this run has caught up with the schema. (Why)
 					if latestUserMsg != "" && s.index.ready(input.ConnectionID, providerName) {
 						hits, err := ai.SearchRelevantSchema(ctx, s.st, input.ConnectionID, latestUserMsg, providerName, ai.ProviderConfig(config), 5)
+						if errors.Is(err, ai.ErrIndexDimension) {
+							// This chat uses the full schema; the next one starts
+							// a build that embeds every table at the new size.
+							s.index.rebuild(input.ConnectionID)
+						}
 						if err == nil && len(hits) > 0 {
 							var parts []string
 							for _, h := range hits {
