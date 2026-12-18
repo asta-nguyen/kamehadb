@@ -32,7 +32,10 @@ type QueryResult struct {
 	PaginationMode string        `json:"paginationMode,omitempty"`
 
 	// encoded holds the JSON the result budget already produced for Rows, so
-	// the Wails callback does not encode every value a second time.
+	// the Wails callback does not encode every value a second time. Rows must
+	// not be edited in place once the budget has applied them: MarshalJSON
+	// only notices a changed row count. No caller edits admitted rows today.
+	// (Why / invariant)
 	encoded *encodedRows
 }
 

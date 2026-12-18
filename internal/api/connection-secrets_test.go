@@ -63,6 +63,11 @@ func TestTestSavedConnectionUsesStoredSecrets(t *testing.T) {
 			},
 		},
 		{
+			"empty password uses saved", sqlProfile.ID,
+			store.ProfileInput{Kind: &kind, Host: &host, Username: &user, Password: &empty},
+			func(cp engines.ConnProfile) bool { return cp.Password == password },
+		},
+		{
 			"typed password wins", sqlProfile.ID,
 			store.ProfileInput{Kind: &kind, Host: &host, Username: &user, Password: &typed},
 			func(cp engines.ConnProfile) bool { return cp.Password == typed },

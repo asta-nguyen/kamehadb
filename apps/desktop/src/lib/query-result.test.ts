@@ -39,6 +39,20 @@ describe('fromWireResult', () => {
     expect(result.rows).toEqual([{ x: 'last' }]);
   });
 
+  it('keeps a __proto__ column as an own property instead of changing the prototype', () => {
+    const result = fromWireResult({
+      columns: [{ name: '__proto__', type: 'text' }],
+      rows: [['value']],
+      rowCount: 1,
+      durationMs: 0,
+      truncated: false,
+    });
+    const row = result.rows[0];
+    expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
+    expect(Object.keys(row)).toEqual(['__proto__']);
+    expect(Object.getOwnPropertyDescriptor(row, '__proto__')?.value).toBe('value');
+  });
+
   it('treats missing rows as empty and passes through a missing result', () => {
     expect(fromWireResult({ columns: [], rows: null, rowCount: 0, durationMs: 0, truncated: false }).rows).toEqual([]);
     expect(fromWireResult(undefined)).toBeUndefined();

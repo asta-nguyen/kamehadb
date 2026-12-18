@@ -97,5 +97,6 @@ describe('saved secrets', () => {
   it('marks a saved password without showing it', () => {
     const html = renderToStaticMarkup(<ConnectionDialog open editConnection={profile({ hasPassword: true })} />);
     expect(html).toMatch(/id="password"[^>]*placeholder="Saved, leave empty to keep"/);
+    expect(html).not.toMatch(/id="password"[^>]*value="/);
   });
 });

@@ -1,5 +1,7 @@
 import type { QueryResult } from '@kamehadb/shared';
 
+const PROTO_KEY = '__proto__';
+
 /** Query result as the Go backend sends it: each row lists values in column order. */
 export type QueryResultWire = Omit<QueryResult, 'rows'> & { rows: unknown[][] | null };
 
@@ -23,7 +25,14 @@ export function fromWireResult(wire: QueryResultWire | null | undefined): QueryR
     const values = source[i];
     const row: Record<string, unknown> = {};
     for (let j = 0; j < names.length; j++) {
-      row[names[j]] = values[j];
+      const name = names[j];
+      if (name === PROTO_KEY) {
+        // Plain assignment would run the prototype setter and drop the column;
+        // JSON.parse of the old keyed rows kept it as an own property. (Why)
+        Object.defineProperty(row, name, { value: values[j], enumerable: true, writable: true, configurable: true });
+      } else {
+        row[name] = values[j];
+      }
     }
     rows[i] = row;
   }

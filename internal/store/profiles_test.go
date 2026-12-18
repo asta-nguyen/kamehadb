@@ -408,6 +408,9 @@ func TestProfileJSONHidesSecrets(t *testing.T) {
 	if !strings.Contains(mustJSON(t, single), `"hasConnectionString":true`) {
 		t.Errorf("profile JSON should flag the saved connection string: %s", mustJSON(t, single))
 	}
+	if !strings.Contains(mustJSON(t, pg), `"hasPassword":true`) {
+		t.Errorf("profile JSON should flag the saved password: %s", mustJSON(t, pg))
+	}
 }
 
 func mustJSON(t *testing.T, value any) string {

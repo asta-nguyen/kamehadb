@@ -361,7 +361,10 @@ export function ConnectionDetailsSection({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password" className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                Password {isPasswordRequired(kind) && <span className="text-destructive">*</span>}
+                Password{' '}
+                {isPasswordRequired(kind) && !(isEditing && hasSavedPassword) && (
+                  <span className="text-destructive">*</span>
+                )}
               </Label>
               <Input
                 id="password"
