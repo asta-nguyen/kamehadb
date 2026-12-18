@@ -307,6 +307,10 @@ func (s *ConnectionsService) RestoreFileDatabase(id, inputPath string) (*mainten
 	if profile == nil {
 		return nil, errConnectionNotFound
 	}
+	// A restore replaces the database file, so a read-only profile refuses it. (Why)
+	if profile.ReadOnly {
+		return nil, maintenance.ErrReadOnlyRestore
+	}
 	var res *maintenance.MaintenanceResult
 	// The file may have changed on disk even on error — the after hook drops
 	// the Go-side TTL caches (ListDatabases/Schemas/Tables) and health state

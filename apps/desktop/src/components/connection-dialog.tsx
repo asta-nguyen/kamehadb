@@ -348,7 +348,7 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
                     Read-only
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    When off, SQL statements run from the GUI can modify this database. MCP stays read-only.
+                    When off, SQL statements run from the GUI, the psql terminal and restores can modify this database. MCP stays read-only.
                   </p>
                 </div>
                 <Switch
