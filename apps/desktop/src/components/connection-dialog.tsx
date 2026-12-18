@@ -12,14 +12,7 @@ import {
   type ConnectionProfile,
   type DbKind,
 } from '@kamehadb/shared';
-import {
-  KIND,
-  ALL_KINDS,
-  PROTOCOL_ALIASES,
-  DEFAULT_PORTS,
-  isFileDatabaseKind,
-  isSqlKind,
-} from '@/lib/kinds';
+import { KIND, ALL_KINDS, PROTOCOL_ALIASES, DEFAULT_PORTS, isFileDatabaseKind, isSqlKind } from '@/lib/kinds';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -71,8 +64,7 @@ function parseConnectionUrl(url: string): Partial<CreateConnectionProfileInput> 
   }
 }
 
-export const PASSWORD_REENTRY_MESSAGE =
-  'Re-enter the password when changing the host, port, username or database type';
+export const PASSWORD_REENTRY_MESSAGE = 'Re-enter the password when changing the host, port, username or database type';
 
 /**
  * A saved password belongs to the server and account it was typed for, and
@@ -98,6 +90,15 @@ export function needsPasswordReentry(
     !isFileDatabaseKind(values.kind) &&
     values.kind !== KIND.MONGODB
   );
+}
+
+// Fields that change only how the connection is shown or used, not where or
+// how it connects, so editing them keeps the last test result.
+const TEST_NEUTRAL_FIELDS = new Set(['name', 'color', 'readOnly']);
+
+/** Whether editing `field` makes the last connection test result stale. */
+export function invalidatesConnectionTest(field: string | undefined): boolean {
+  return field != null && !TEST_NEUTRAL_FIELDS.has(field);
 }
 
 type ConnectionDialogProps = {
@@ -167,6 +168,15 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   useEffect(() => {
     if (open === false) resetConnectionTest();
   }, [open, resetConnectionTest]);
+
+  // A result describes the values that were tested, so a "Connected" or an
+  // error is cleared once the user edits a field that changes the connection.
+  useEffect(() => {
+    const sub = form.watch((_values, { name }) => {
+      if (invalidatesConnectionTest(name)) resetConnectionTest();
+    });
+    return () => sub.unsubscribe();
+  }, [form, resetConnectionTest]);
 
   // Auto-fill name and auto-test when SQLite file is selected
   const filePath = form.watch('filePath');
@@ -348,7 +358,8 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
                     Read-only
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    When off, SQL statements run from the GUI, the psql terminal and restores can modify this database. MCP stays read-only.
+                    When off, SQL statements run from the GUI, the psql terminal and restores can modify this database.
+                    MCP stays read-only.
                   </p>
                 </div>
                 <Switch

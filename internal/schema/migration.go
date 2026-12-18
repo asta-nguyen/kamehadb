@@ -2,6 +2,8 @@ package schema
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
@@ -121,10 +123,59 @@ func formatColumnDefinition(dialect string, c *ColumnSnapshot, includePK bool) s
 			parts = append(parts, "NOT NULL")
 		}
 		if c.Default != nil {
-			parts = append(parts, "DEFAULT "+*c.Default)
+			def := *c.Default
+			if dialect == DialectMySQL {
+				def = mysqlDefault(c)
+			}
+			parts = append(parts, "DEFAULT "+def)
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+var (
+	mysqlNowDefault = regexp.MustCompile(`(?i)^(current_timestamp|now|localtime|localtimestamp)(\(\d*\))?$`)
+	mysqlBitLiteral = regexp.MustCompile(`(?i)^b'[01]*'$`)
+	mysqlNumeric    = regexp.MustCompile(`(?i)^(tinyint|smallint|mediumint|int|integer|bigint|decimal|dec|numeric|fixed|float|double|real|year)\b`)
+	// TEXT, BLOB, JSON and spatial columns take a default only as a
+	// parenthesized expression (MySQL 8.0.13+).
+	mysqlExprOnly = regexp.MustCompile(`(?i)^(tinytext|text|mediumtext|longtext|tinyblob|blob|mediumblob|longblob|json|geometry|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection|geomcollection)\b`)
+)
+
+// mysqlDefault writes a column default as MySQL DDL. With a DefaultKind the
+// snapshot holds what INFORMATION_SCHEMA reports: a literal unquoted, an
+// expression with its quotes backslash-escaped. Without one (older snapshots,
+// MariaDB) the default is already SQL.
+func mysqlDefault(c *ColumnSnapshot) string {
+	raw := *c.Default
+	var def string
+	switch c.DefaultKind {
+	case "expression":
+		def = strings.NewReplacer(`\\`, `\`, `\'`, "'").Replace(raw)
+		if !mysqlNowDefault.MatchString(def) {
+			def = "(" + def + ")"
+		}
+	case "literal":
+		switch {
+		case mysqlNowDefault.MatchString(raw), mysqlBitLiteral.MatchString(raw):
+			def = raw
+		case mysqlNumeric.MatchString(c.Type) && isNumber(raw):
+			def = raw
+		default:
+			def = "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(raw) + "'"
+		}
+	default:
+		def = raw
+	}
+	if mysqlExprOnly.MatchString(c.Type) && !strings.HasPrefix(def, "(") {
+		def = "(" + def + ")"
+	}
+	return def
+}
+
+func isNumber(s string) bool {
+	_, err := strconv.ParseFloat(s, 64)
+	return err == nil
 }
 
 func buildCreateIndex(dialect, tableID string, ix *IndexSnapshot) string {
@@ -176,7 +227,9 @@ var lengthTypes = map[string]map[string]bool{
 		"char": true, "varchar": true, "nchar": true, "nvarchar": true,
 		"binary": true, "varbinary": true, "decimal": true, "numeric": true,
 	},
-	DialectOracle: {"char": true, "nchar": true, "varchar2": true, "nvarchar2": true, "raw": true},
+	// Oracle snapshots keep precision only for NUMBER(p,0), so a bare NUMBER
+	// may have lost its precision and scale.
+	DialectOracle: {"char": true, "nchar": true, "varchar2": true, "nvarchar2": true, "raw": true, "number": true},
 }
 
 func incompleteType(dialect, typ string) bool {
@@ -191,6 +244,23 @@ func commentOut(reason, stmt string) string {
 		lines[i] = "-- " + lines[i]
 	}
 	return "-- " + reason + "\n" + strings.Join(lines, "\n")
+}
+
+// keepCommentLines makes every line of a review comment a comment. Table and
+// column names can hold line breaks, and quoting does not protect them inside
+// a "--" comment, so a name could otherwise end the comment and run as SQL.
+// Executable statements keep their quoted names unchanged.
+func keepCommentLines(stmt string) string {
+	if !strings.HasPrefix(stmt, "--") || !strings.ContainsAny(stmt, "\r\n") {
+		return stmt
+	}
+	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(stmt), "\n")
+	for i, l := range lines {
+		if !strings.HasPrefix(l, "--") {
+			lines[i] = "-- " + l
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func incompleteTypeNote(dialect, column, typ string) string {
@@ -246,7 +316,12 @@ func buildColumnAlter(dialect, tableID string, cd ColumnDiff) []string {
 				"-- MODIFY COLUMN restates the full column: add AUTO_INCREMENT, charset or comment below before running if the column has them.",
 				fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s;", table, formatColumnDefinition(dialect, after, false)))
 		} else if fields["default"] {
-			out = append(out, setDefaultANSI(table, col, after.Default))
+			var def *string
+			if after.Default != nil {
+				d := mysqlDefault(after)
+				def = &d
+			}
+			out = append(out, setDefaultANSI(table, col, def))
 		}
 	case DialectSQLServer:
 		if fields["type"] || fields["nullable"] {
@@ -458,6 +533,9 @@ func GenerateMigration(diff *DiffResult, dialect string) *MigrationResult {
 				stmts = append(stmts, "")
 			}
 		}
+	}
+	for i, st := range stmts {
+		stmts[i] = keepCommentLines(st)
 	}
 	return &MigrationResult{
 		Statements:   stmts,

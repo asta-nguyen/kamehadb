@@ -22,6 +22,9 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
   const hasProfile = Boolean(profile);
   // Only the saved-flag reaches the webview; Go starts the shell by profile ID.
   const hasConnectionString = Boolean(profile?.hasConnectionString);
+  // A saved edit changes updatedAt, which reruns the effect below: a live
+  // shell is kept, and one that exited starts again with the new details.
+  const profileRevision = profile?.updatedAt;
 
   // Forward keystrokes to the running shell session.
   const handleData = useCallback((data: string) => {
@@ -197,7 +200,17 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
       resizeObserver.disconnect();
       term.dispose();
     };
-  }, [isLoading, isError, hasProfile, hasConnectionString, connectionId, tab.id, handleData, handleResize]);
+  }, [
+    isLoading,
+    isError,
+    hasProfile,
+    hasConnectionString,
+    profileRevision,
+    connectionId,
+    tab.id,
+    handleData,
+    handleResize,
+  ]);
 
   return (
     <div className="h-full w-full overflow-hidden bg-black">

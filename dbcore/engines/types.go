@@ -82,11 +82,20 @@ type ColumnForeignKey struct {
 	Column string `json:"column"`
 }
 
+// DefaultLiteral and DefaultExpression are ColumnInfo.DefaultKind values. A
+// provider sets them where the catalog reports Default as raw text rather
+// than SQL (MySQL); an empty kind means Default is already SQL.
+const (
+	DefaultLiteral    = "literal"
+	DefaultExpression = "expression"
+)
+
 type ColumnInfo struct {
 	Name             string            `json:"name"`
 	Type             string            `json:"type"`
 	Nullable         bool              `json:"nullable"`
 	Default          *string           `json:"default"`
+	DefaultKind      string            `json:"defaultKind,omitempty"`
 	PrimaryKey       bool              `json:"primaryKey"`
 	ForeignKey       *ColumnForeignKey `json:"foreignKey,omitempty"`
 	IsVector         bool              `json:"isVector,omitempty"`

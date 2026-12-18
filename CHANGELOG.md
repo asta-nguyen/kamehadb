@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [v2.2.0] — 2026-12-18
+
 ### Added
 
 - **One-command install** — `curl -fsSL https://github.com/asta-nguyen/kamehadb/releases/latest/download/install.sh | sh` installs or updates KamehaDB on macOS and Linux, and `irm …/install.ps1 | iex` on Windows. The scripts check the download's sha256 against the release's `latest.json`. The macOS app is now signed ad hoc, so the installed copy opens without a Gatekeeper prompt.
@@ -39,6 +43,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **MCP account setup on macOS** — creating and revoking managed read-only accounts now uses in-app confirmation dialogs instead of WebView prompts that could silently cancel the operation.
 - **Landing page on phones** — the footer no longer overflows the viewport, a menu button exposes Features/Download/Changelog/Team (the home page now uses the same nav as the other pages), the 3D hero is skipped on small screens, and the schema diagram pans sideways instead of overlapping and clipping its tables.
 - **Landing page readability and accessibility** — the always-dark hero terminal is legible in light mode, amber buttons use dark text (white was 2.15:1), engine card text and footer links are larger and higher contrast, motion respects `prefers-reduced-motion`, and a skip-to-content link was added.
+- **Schema migration SQL** — MySQL string defaults are quoted again (expression defaults such as `CURRENT_TIMESTAMP` or `(uuid())` stay as expressions), a TEXT/BLOB/JSON default is written as an expression, a line break in a table or column name can no longer end a `--` comment early, and an Oracle `NUMBER` without precision is flagged for review instead of becoming `NUMBER(0)`.
+- **SQLite file names with a colon** — a relative path such as `a:b.db` opens the file instead of being read as a URI scheme.
+- **Install script paths** — the Linux desktop entry quotes the install path, so a data directory with spaces, quotes or `$` still launches the app.
+- **mongosh install race** — opening a Mongo shell while the bundled mongosh is still installing waits for the install instead of starting a half-written copy.
+- **AI schema index** — changing the embedding endpoint (Base URL) or model dimension rebuilds the index instead of mixing vectors, a one-item embedding batch is retried correctly, and editing a connection while an index build starts can no longer leave the old schema marked current.
+- **Connection test** — a result is cleared when a field that changes the connection is edited, credentials in driver errors are redacted, and switching a saved profile to MongoDB or a file database tests the typed values without reading the saved password.
+- **Mongo shell after editing a connection** — saving new connection details restarts a shell that has exited.
 
 ---
 

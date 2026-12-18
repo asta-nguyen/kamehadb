@@ -74,6 +74,10 @@ func redactCredentials(message string) string {
 	return passwordRe.ReplaceAllString(message, "$1=***")
 }
 
+// RedactCredentials is redactCredentials for callers outside this package,
+// such as the connection test, whose driver errors reach the webview.
+func RedactCredentials(message string) string { return redactCredentials(message) }
+
 // isNativeTimeout mirrors the driver-code checks: pg 57014, mysql errno
 // 3024/1969, mssql ETIMEOUT, mongo code 50 / MaxTimeMSExpired.
 func isNativeTimeout(err error) bool {

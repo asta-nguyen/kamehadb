@@ -58,6 +58,10 @@ type ConnectionsService struct {
 	// onCacheClear mirrors clearConnectionCache — wired to SqlService's
 	// cache in main.go.
 	onCacheClear func(connectionID string)
+	// onRetired runs after the cached adapter is closed. The AI index is
+	// invalidated here as well as in onCacheClear, because a build that starts
+	// between the two would read the old adapter and still be marked current.
+	onRetired func(connectionID string)
 
 	inflightMu sync.Mutex
 	inflight   map[string]*healthCall
@@ -137,6 +141,7 @@ func NewServices(s *store.Store, db *database.DB, emit terminal.EmitFunc, mcpRun
 			mcpRuntime.Manager.Invalidate(connectionID)
 		}
 	}
+	sv.Connections.onRetired = sv.AI.invalidateConnection
 	sv.Watcher = schema.NewWatcherManager(s)
 	sv.Schemas = NewSchemaService(s, db, sv.Watcher)
 	sv.Health = NewHealthLoop(sv.Connections)
@@ -278,6 +283,9 @@ func (s *ConnectionsService) invalidateConnection(id string) {
 		s.onCacheClear(id)
 	}
 	s.db.Invalidate(id)
+	if s.onRetired != nil {
+		s.onRetired(id)
+	}
 	s.inflightMu.Lock()
 	delete(s.inflight, id)
 	s.inflightMu.Unlock()
@@ -379,7 +387,12 @@ func (s *ConnectionsService) TestConnection(in store.ProfileInput) (*engines.Tes
 	}
 	res, err := s.testConnectionByKind("", connProfileFromInput(in))
 	if err != nil {
-		return &engines.TestConnectionResult{Success: false, Message: err.Error()}, nil
+		return &engines.TestConnectionResult{Success: false, Message: mcp.RedactCredentials(err.Error())}, nil
+	}
+	if res != nil && !res.Success {
+		// Driver messages can echo a DSN or URI; the saved password is filled
+		// in here in Go and must not reach the webview through the error.
+		res.Message = mcp.RedactCredentials(res.Message)
 	}
 	return res, nil
 }
@@ -397,8 +410,7 @@ var errPasswordReentry = errors.New("Re-enter the password when changing the hos
 // the dialog fills those fields, so an unchanged form is not seen as a move. (How)
 func endpointChanged(in store.ProfileInput, saved *store.Profile) bool {
 	kind := orStr(in.Kind, saved.Kind)
-	if engines.IsFileDatabaseKind(kind) || kind == engines.KindMongoDB {
-		// These kinds never send the profile password field anywhere.
+	if !usesProfilePassword(kind) {
 		return false
 	}
 	if kind != saved.Kind {
@@ -411,6 +423,14 @@ func endpointChanged(in store.ProfileInput, saved *store.Profile) bool {
 		return true
 	}
 	return in.Username != nil && strings.TrimSpace(*in.Username) != strings.TrimSpace(strOf(saved.Username))
+}
+
+// usesProfilePassword reports whether kind sends the profile password field
+// anywhere. File databases and MongoDB (which keeps its credentials in the
+// connection string) never do, so a test of those kinds needs no saved
+// password and must not fail because the vault cannot be read.
+func usesProfilePassword(kind string) bool {
+	return !engines.IsFileDatabaseKind(kind) && kind != engines.KindMongoDB
 }
 
 func normalizedHost(host string) string {
@@ -450,7 +470,7 @@ func (s *ConnectionsService) TestSavedConnection(id string, in store.ProfileInpu
 	if saved == nil {
 		return nil, errConnectionNotFound
 	}
-	if strOf(in.Password) == "" && saved.HasPassword {
+	if strOf(in.Password) == "" && saved.HasPassword && usesProfilePassword(orStr(in.Kind, saved.Kind)) {
 		if endpointChanged(in, saved) {
 			return &engines.TestConnectionResult{Success: false, Message: errPasswordReentry.Error()}, nil
 		}

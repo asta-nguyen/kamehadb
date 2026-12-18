@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
@@ -79,14 +80,45 @@ func TestReadOnlyOpensUnusualPaths(t *testing.T) {
 }
 
 func TestURIPath(t *testing.T) {
-	for in, want := range map[string]string{
-		"/abs/x.db":     "/abs/x.db",
-		"rel/x.db":      "rel/x.db",
-		"C:/Users/x.db": "/C:/Users/x.db",
-		"/a#b?c%d.db":   "/a%23b%3Fc%25d.db",
+	for _, tc := range []struct{ goos, in, want string }{
+		{"linux", "/abs/x.db", "/abs/x.db"},
+		{"linux", "rel/x.db", "rel/x.db"},
+		{"linux", "a:b.db", "a:b.db"},
+		{"darwin", "C:/Users/x.db", "C:/Users/x.db"},
+		{"linux", "/a#b?c%d.db", "/a%23b%3Fc%25d.db"},
+		{"windows", "C:/Users/x.db", "/C:/Users/x.db"},
+		{"windows", `C:\Users\x.db`, "/C:/Users/x.db"},
+		{"windows", "rel/x.db", "rel/x.db"},
 	} {
-		if got := uriPath(in); got != want {
-			t.Errorf("uriPath(%q) = %q, want %q", in, got, want)
+		if got := uriPathFor(tc.goos, tc.in); got != tc.want {
+			t.Errorf("uriPathFor(%q, %q) = %q, want %q", tc.goos, tc.in, got, tc.want)
 		}
+	}
+}
+
+// A relative POSIX name with a colon must open the same file read-only that
+// the read-write handle opened.
+func TestRelativePathWithColonOpensReadOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("colons are not allowed in Windows file names")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	db, err := sql.Open("sqlite", "file:a:b.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (7)"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	a, err := NewMCP("a:b.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.RunQueryBounded(context.Background(), engines.BoundedQueryInput{Query: "SELECT v FROM t", MaxRows: 1})
+	if err != nil || len(res.Rows) != 1 {
+		t.Fatalf("read failed: %v", err)
 	}
 }

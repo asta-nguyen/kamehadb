@@ -169,8 +169,112 @@ func TestGenerateMigrationMySQLDefaultOnly(t *testing.T) {
 	}}
 	stmts := GenerateMigration(CompareSnapshots(before, after), DialectMySQL).Statements
 	joined := strings.Join(stmts, "\n")
-	if !slices.Contains(stmts, "ALTER TABLE `db`.`t` ALTER COLUMN `c` SET DEFAULT 'a';") || strings.Contains(joined, "MODIFY") {
+	// MySQL takes a TEXT default only as an expression in parentheses.
+	if !slices.Contains(stmts, "ALTER TABLE `db`.`t` ALTER COLUMN `c` SET DEFAULT ('a');") || strings.Contains(joined, "MODIFY") {
 		t.Fatalf("mysql default-only change:\n%s", joined)
+	}
+}
+
+func TestGenerateMigrationMySQLDefaultOnlyVarchar(t *testing.T) {
+	d := "'a'"
+	before := &SnapshotRecord{ID: "a", CapturedAt: "t1", Tables: []TableSnapshot{
+		{ID: "db.t", Name: "t", Columns: []ColumnSnapshot{{Name: "c", Type: "varchar(20)", Nullable: true}}},
+	}}
+	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
+		{ID: "db.t", Name: "t", Columns: []ColumnSnapshot{{Name: "c", Type: "varchar(20)", Nullable: true, Default: &d}}},
+	}}
+	stmts := GenerateMigration(CompareSnapshots(before, after), DialectMySQL).Statements
+	if !slices.Contains(stmts, "ALTER TABLE `db`.`t` ALTER COLUMN `c` SET DEFAULT 'a';") {
+		t.Fatalf("mysql varchar default-only change:\n%s", strings.Join(stmts, "\n"))
+	}
+}
+
+// MySQL reports a literal default unquoted and an expression default with
+// escaped quotes; the migration must turn both back into valid DDL.
+func TestMySQLDefaultFromCatalog(t *testing.T) {
+	cases := []struct {
+		typ, kind, raw, want string
+	}{
+		{"varchar(20)", "literal", "pending", "'pending'"},
+		{"varchar(20)", "literal", "it's", "'it''s'"},
+		{"varchar(20)", "literal", `a\b`, `'a\\b'`},
+		{"varchar(20)", "literal", "42", "'42'"},
+		{"int", "literal", "0", "0"},
+		{"decimal(10,2)", "literal", "1.50", "1.50"},
+		{"bit(1)", "literal", "b'1'", "b'1'"},
+		{"timestamp", "literal", "CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP"},
+		{"datetime(3)", "expression", "CURRENT_TIMESTAMP(3)", "CURRENT_TIMESTAMP(3)"},
+		{"char(36)", "expression", "uuid()", "(uuid())"},
+		{"text", "expression", `_utf8mb4\'a\'`, "(_utf8mb4'a')"},
+		{"json", "expression", "json_array()", "(json_array())"},
+		{"varchar(20)", "", "'pending'", "'pending'"},
+		{"text", "", "'a'", "('a')"},
+	}
+	for _, tc := range cases {
+		raw := tc.raw
+		c := &ColumnSnapshot{Name: "c", Type: tc.typ, Default: &raw, DefaultKind: tc.kind}
+		if got := mysqlDefault(c); got != tc.want {
+			t.Errorf("mysqlDefault(%s %s %q) = %s, want %s", tc.typ, tc.kind, tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestGenerateMigrationMySQLNullabilityQuotesLiteralDefault(t *testing.T) {
+	d := "pending"
+	col := func(nullable bool) []ColumnSnapshot {
+		return []ColumnSnapshot{{Name: "status", Type: "varchar(20)", Nullable: nullable, Default: &d, DefaultKind: "literal"}}
+	}
+	before := &SnapshotRecord{ID: "a", CapturedAt: "t1", Tables: []TableSnapshot{{ID: "db.t", Name: "t", Columns: col(false)}}}
+	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{{ID: "db.t", Name: "t", Columns: col(true)}}}
+	stmts := GenerateMigration(CompareSnapshots(before, after), DialectMySQL).Statements
+	if !slices.Contains(stmts, "ALTER TABLE `db`.`t` MODIFY COLUMN `status` varchar(20) DEFAULT 'pending';") {
+		t.Fatalf("mysql nullability change:\n%s", strings.Join(stmts, "\n"))
+	}
+}
+
+// A name with a line break must not end a review comment and run as SQL.
+func TestGenerateMigrationCommentLinesStayComments(t *testing.T) {
+	name := "label\nSELECT 1; --"
+	cr := "x\rDROP TABLE t; --"
+	before := &SnapshotRecord{ID: "a", CapturedAt: "t1", Tables: []TableSnapshot{
+		{ID: "main.t", Name: "t", Columns: []ColumnSnapshot{{Name: name, Type: "TEXT"}, {Name: cr, Type: "TEXT"}}},
+	}}
+	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
+		{ID: "main.t", Name: "t", Columns: []ColumnSnapshot{{Name: name, Type: "INTEGER"}, {Name: cr, Type: "INTEGER"}}},
+	}}
+	for _, dialect := range []string{DialectSQLite, DialectClickHouse} {
+		stmts := GenerateMigration(CompareSnapshots(before, after), dialect).Statements
+		for _, st := range stmts {
+			if !strings.HasPrefix(st, "--") {
+				continue
+			}
+			for _, line := range strings.FieldsFunc(st, func(r rune) bool { return r == '\n' || r == '\r' }) {
+				if !strings.HasPrefix(line, "--") {
+					t.Fatalf("%s: comment line runs as SQL: %q in\n%s", dialect, line, strings.Join(stmts, "\n"))
+				}
+			}
+		}
+	}
+	if !strings.Contains(strings.Join(GenerateMigration(CompareSnapshots(before, after), DialectSQLite).Statements, "\n"), "-- SELECT 1; --") {
+		t.Fatal("the name's second line was dropped instead of commented out")
+	}
+}
+
+func TestGenerateMigrationOracleBareNumberIsReviewed(t *testing.T) {
+	before := &SnapshotRecord{ID: "a", CapturedAt: "t1", Tables: []TableSnapshot{
+		{ID: "APP.T", Name: "T", Columns: []ColumnSnapshot{{Name: "AMOUNT", Type: "NUMBER(12,0)", Nullable: true}}},
+	}}
+	after := &SnapshotRecord{ID: "b", CapturedAt: "t2", Tables: []TableSnapshot{
+		{ID: "APP.T", Name: "T", Columns: []ColumnSnapshot{{Name: "AMOUNT", Type: "NUMBER", Nullable: true}}},
+	}}
+	stmts := GenerateMigration(CompareSnapshots(before, after), DialectOracle).Statements
+	for _, st := range stmts {
+		if strings.Contains(st, "MODIFY") && !strings.HasPrefix(st, "--") {
+			t.Fatalf("bare NUMBER modify runs unreviewed:\n%s", strings.Join(stmts, "\n"))
+		}
+	}
+	if !incompleteType(DialectOracle, "NUMBER") || incompleteType(DialectOracle, "NUMBER(10,2)") {
+		t.Fatal("bare NUMBER must be incomplete and NUMBER(p,s) complete")
 	}
 }
 

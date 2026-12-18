@@ -11,6 +11,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -125,11 +126,24 @@ func readOnlyDSN(path string) string {
 // slash SQLite expects (file:/C:/data.db). Only the characters that would end
 // the path or start an escape are percent-encoded.
 func uriPath(path string) string {
+	return uriPathFor(runtime.GOOS, path)
+}
+
+// uriPathFor is uriPath for a given GOOS. Only Windows has drive letters, so
+// a POSIX relative name such as a:b.db stays relative.
+func uriPathFor(goos, path string) string {
 	p := filepath.ToSlash(path)
-	if len(p) >= 2 && p[1] == ':' {
-		p = "/" + p
+	if goos == "windows" {
+		p = strings.ReplaceAll(p, `\`, "/")
+		if len(p) >= 2 && p[1] == ':' && isDriveLetter(p[0]) {
+			p = "/" + p
+		}
 	}
 	return strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(p)
+}
+
+func isDriveLetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 // openReadOnly opens a separate handle that SQLite itself keeps read-only.

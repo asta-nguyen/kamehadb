@@ -8,7 +8,7 @@
   "frontend:dev:watcher": "pnpm dev",
   "frontend:dev:serverUrl": "http://localhost:1420",
   "info": {
-    "productVersion": "2.1.0"
+    "productVersion": "2.2.0"
   },
   "author": {
     "name": "asta-nguyen"
