@@ -19,6 +19,60 @@ export namespace ai {
 
 export namespace api {
 	
+	export class AIProviderView {
+	    enabled: boolean;
+	    model: string;
+	    baseUrl: string;
+	    apiKey: string;
+	    hasApiKey: boolean;
+	    clearApiKey?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AIProviderView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.model = source["model"];
+	        this.baseUrl = source["baseUrl"];
+	        this.apiKey = source["apiKey"];
+	        this.hasApiKey = source["hasApiKey"];
+	        this.clearApiKey = source["clearApiKey"];
+	    }
+	}
+	export class AISettingsView {
+	    activeProvider: string;
+	    providers: Record<string, AIProviderView>;
+	
+	    static createFrom(source: any = {}) {
+	        return new AISettingsView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.activeProvider = source["activeProvider"];
+	        this.providers = this.convertValues(source["providers"], AIProviderView, true);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ChatInput {
 	    connectionId?: string;
 	    mongoDatabase?: string;
@@ -502,7 +556,7 @@ export namespace engines {
 	}
 	export class QueryResult {
 	    columns: QueryColumn[];
-	    rows: any[];
+	    rows: any[][];
 	    rowCount: number;
 	    durationMs: number;
 	    truncated: boolean;
@@ -1824,56 +1878,6 @@ export namespace schema {
 
 export namespace store {
 	
-	export class AIProviderConfig {
-	    enabled: boolean;
-	    model: string;
-	    baseUrl: string;
-	    apiKey: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new AIProviderConfig(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.model = source["model"];
-	        this.baseUrl = source["baseUrl"];
-	        this.apiKey = source["apiKey"];
-	    }
-	}
-	export class AISettings {
-	    activeProvider: string;
-	    providers: Record<string, AIProviderConfig>;
-	
-	    static createFrom(source: any = {}) {
-	        return new AISettings(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.activeProvider = source["activeProvider"];
-	        this.providers = this.convertValues(source["providers"], AIProviderConfig, true);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class Profile {
 	    id: string;
 	    name: string;
@@ -1932,6 +1936,7 @@ export namespace store {
 	    color?: string;
 	    connectionString?: string;
 	    readOnly?: boolean;
+	    clearPassword?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ProfileInput(source);
@@ -1952,6 +1957,7 @@ export namespace store {
 	        this.color = source["color"];
 	        this.connectionString = source["connectionString"];
 	        this.readOnly = source["readOnly"];
+	        this.clearPassword = source["clearPassword"];
 	    }
 	}
 	export class QueryHistoryEntry {

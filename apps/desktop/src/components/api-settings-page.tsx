@@ -15,6 +15,9 @@ import { McpSettingsSection } from '@/components/mcp-settings-section';
 import { UpdateSettingsSection } from '@/components/update-settings-section';
 import type { AIProvider, AIProviderConfig, AISettings } from '@kamehadb/shared';
 
+// Shown in the key field while a saved key applies; the key itself stays in Go.
+const SAVED_KEY_PLACEHOLDER = '•••••••• (saved)';
+
 const PROVIDER_ORDER: AIProvider[] = ['ollama-local', 'ollama-cloud', 'openai', '9router', 'deepseek', 'gemini'];
 
 // developer-icons marks ship with baked brand fills; recolor them to the surrounding
@@ -132,6 +135,8 @@ function normalizeSettings(settings: AISettings): AISettings {
       model: config.model ?? '',
       baseUrl: config.baseUrl ?? '',
       apiKey: config.apiKey ?? '',
+      hasApiKey: Boolean(config.hasApiKey),
+      clearApiKey: Boolean(config.clearApiKey),
     };
   }
   base.activeProvider = settings.activeProvider;
@@ -142,6 +147,40 @@ function providerNeedsApiKey(provider: AIProvider) {
   return provider !== 'ollama-local';
 }
 
+function normalizeBaseUrl(value: string | undefined) {
+  return (value ?? '').trim().replace(/\/+$/, '');
+}
+
+// A provider has a key when one is typed, or a saved key still applies. (What)
+export function providerHasApiKey(config: AIProviderConfig) {
+  return Boolean(config.apiKey?.trim()) || Boolean(config.hasApiKey);
+}
+
+// The saved key applies only while its base URL is unchanged and the user
+// hasn't chosen to clear it; Go enforces the same rule on save. (Why: a saved
+// key must never be sent to a different endpoint.)
+export function savedKeyStillApplies(config: AIProviderConfig, saved: AIProviderConfig | undefined) {
+  return (
+    Boolean(saved?.hasApiKey) && !config.clearApiKey && normalizeBaseUrl(config.baseUrl) === normalizeBaseUrl(saved?.baseUrl)
+  );
+}
+
+// What the server will report after a save: typed keys become saved keys and
+// the key text itself is dropped from memory.
+function toSavedSnapshot(settings: AISettings): AISettings {
+  const providers = { ...settings.providers };
+  for (const provider of PROVIDER_ORDER) {
+    const config = providers[provider];
+    providers[provider] = {
+      ...config,
+      apiKey: '',
+      hasApiKey: Boolean(config.apiKey?.trim()) || Boolean(config.hasApiKey),
+      clearApiKey: false,
+    };
+  }
+  return { ...settings, providers };
+}
+
 function providerNeedsBaseUrl(provider: AIProvider) {
   return provider === 'ollama-cloud' || provider === '9router';
 }
@@ -149,7 +188,7 @@ function providerNeedsBaseUrl(provider: AIProvider) {
 function getProviderStatus(provider: AIProvider, config: AIProviderConfig) {
   if (!config.enabled) return 'Not configured';
   if (!config.model.trim()) return 'Needs model';
-  if (providerNeedsApiKey(provider) && !config.apiKey?.trim()) return 'Missing API key';
+  if (providerNeedsApiKey(provider) && !providerHasApiKey(config)) return 'Missing API key';
   if (providerNeedsBaseUrl(provider) && !config.baseUrl?.trim()) return 'Needs base URL';
   return 'Configured';
 }
@@ -222,12 +261,13 @@ function settingsReducer(state: SettingsState, action: SettingsAction): Settings
         ...state.draft.providers[action.provider],
         ...action.updates,
       };
+      updated.hasApiKey = savedKeyStillApplies(updated, state.savedSnapshot.providers[action.provider]);
       // Auto-enable when the provider has sufficient config so it
       // persists as 'Configured' even before being set as active.
       if (!updated.enabled && updated.model.trim()) {
         const needsKey = providerNeedsApiKey(action.provider);
         const needsUrl = providerNeedsBaseUrl(action.provider);
-        if ((!needsKey || updated.apiKey?.trim()) && (!needsUrl || updated.baseUrl?.trim())) {
+        if ((!needsKey || providerHasApiKey(updated)) && (!needsUrl || updated.baseUrl?.trim())) {
           updated.enabled = true;
         }
       }
@@ -383,14 +423,32 @@ function ProviderForm({
       </Field>
 
       {providerNeedsApiKey(selectedProvider) ? (
-        <Field label="API Key" description="Stored locally. Sent only to the selected provider.">
+        <Field
+          label="API Key"
+          description={
+            config.hasApiKey
+              ? 'A key is saved. Leave blank to keep it, or type a new one to replace it.'
+              : 'Stored locally. Sent only to the selected provider.'
+          }
+        >
           <Input
             type="password"
             value={config.apiKey ?? ''}
             onChange={(e) => onUpdateField({ apiKey: e.target.value })}
-            placeholder="sk-..."
+            placeholder={config.hasApiKey ? SAVED_KEY_PLACEHOLDER : 'sk-...'}
             className="h-7"
           />
+          {config.hasApiKey || config.clearApiKey ? (
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              className="h-auto px-0"
+              onClick={() => onUpdateField({ clearApiKey: !config.clearApiKey })}
+            >
+              {config.clearApiKey ? 'Keep saved key' : 'Clear saved key'}
+            </Button>
+          ) : null}
         </Field>
       ) : null}
     </div>
@@ -430,15 +488,22 @@ export function ApiSettingsPage() {
     isFetching: modelsLoading,
     refetch: refetchModels,
   } = useQuery({
-    queryKey: ['available-models', selectedConfig.baseUrl?.trim() || '', selectedConfig.apiKey?.trim() || ''],
+    queryKey: [
+      'available-models',
+      selectedProvider,
+      selectedConfig.baseUrl?.trim() || '',
+      selectedConfig.apiKey?.trim() || '',
+      Boolean(selectedConfig.hasApiKey),
+    ],
     queryFn: ({ signal }) =>
       api.fetchAvailableModels(
+        selectedProvider,
         selectedConfig.baseUrl?.trim() || '',
         selectedConfig.apiKey?.trim() || undefined,
         signal,
       ),
     enabled:
-      !!selectedConfig.baseUrl?.trim() && (!providerNeedsApiKey(selectedProvider) || !!selectedConfig.apiKey?.trim()),
+      !!selectedConfig.baseUrl?.trim() && (!providerNeedsApiKey(selectedProvider) || providerHasApiKey(selectedConfig)),
     staleTime: 0,
     gcTime: 0,
   });
@@ -456,7 +521,7 @@ export function ApiSettingsPage() {
   async function handleSave() {
     const payload = normalizeSettings(state.draft);
     await saveSettings.mutateAsync(payload);
-    dispatch({ type: 'commit', savedSnapshot: payload });
+    dispatch({ type: 'commit', savedSnapshot: toSavedSnapshot(payload) });
   }
 
   return (
@@ -526,7 +591,7 @@ export function ApiSettingsPage() {
                     onFetchModels={() => refetchModels()}
                     canFetchModels={
                       !!selectedConfig.baseUrl?.trim() &&
-                      (!providerNeedsApiKey(selectedProvider) || !!selectedConfig.apiKey?.trim())
+                      (!providerNeedsApiKey(selectedProvider) || providerHasApiKey(selectedConfig))
                     }
                   />
                 </div>
