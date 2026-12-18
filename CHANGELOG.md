@@ -19,7 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Faster SQLite and MySQL schema browsing** — SQLite metadata reads no longer wait behind a long-running query on the same file, and SQLite and MySQL table lists show estimated row counts instead of running `COUNT(*)` on every table.
 - **Lower memory pressure** — the app no longer caps the Go heap at 128 MB, which made garbage collection run almost continuously with large results open; it collects more often by default instead (`GOGC=50`, overridable).
 - **Lighter health checks** — background health checks reuse open connections, no longer leave a pool open for a connection you have not opened, and check at most 8 connections at a time.
-- **Smaller startup bundle** — the AI chat panel and release-notes renderer load on first use; the main script drops from 1,092 KB to 881 KB.
+- **Smaller startup bundle** — the AI chat panel and release-notes renderer load on first use; the main script drops from 1,092 KB to 883 KB.
 - **Lighter query results** — SQL results cross from Go to the UI as a column list plus positional rows, and each row is encoded once while the result budget admits it. A 30,000-row Postgres query takes about 165 ms and 69 MB instead of 290 ms and 108 MB, and its payload drops from 5.8 MB to 3.5 MB.
 - **Saved connection secrets stay in Go** — connection lists no longer send decrypted connection strings to the UI; profiles only say whether a password or connection string is saved. Leaving the field empty while editing keeps the saved value, and testing an edited saved connection uses it from the store.
 - **Redis Console discovery** — the Redis key browser has an **Open Redis Console** button, and the console shows the platform's correct Run shortcut.
