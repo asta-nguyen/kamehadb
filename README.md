@@ -145,34 +145,7 @@ pnpm test       # frontend (vitest)
 pnpm test:go    # Go backend suite
 ```
 
-## Contributing
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, project conventions, verification requirements, and pull request guidance.
-
-## macOS Gatekeeper
-
-The [install command](#install) avoids this section: it downloads the app with `curl`, which does not quarantine it.
-
-The macOS app is signed ad hoc, not notarized, so a copy downloaded in a browser (the DMG or the zip) is quarantined and Gatekeeper may show messages such as `"KamehaDB" is damaged and can't be opened` or `"KamehaDB" cannot be opened because Apple cannot check it for malicious software`.
-
-To open such a copy, try one of these:
-
-1. Right-click `KamehaDB.app`, choose `Open`, then confirm.
-2. Remove the quarantine attribute after copying the app to `Applications`:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/KamehaDB.app
-```
-
-If the app is still being run directly from the mounted DMG:
-
-```bash
-xattr -dr com.apple.quarantine "/Volumes/KamehaDB/KamehaDB.app"
-```
-
-You can also disable Gatekeeper globally with `sudo spctl --master-disable`, but that is broader than necessary and should not be left enabled long-term.
-
-### Build for Local Machine
+## Build for Local Machine
 
 ```bash
 # Native build for the current platform (output in build/bin/)
@@ -183,6 +156,26 @@ wails build -platform darwin/universal   # macOS universal .app
 wails build -platform linux/amd64        # Linux binary
 wails build -platform windows/amd64      # Windows .exe
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, project conventions, verification requirements, and pull request guidance.
+
+## macOS Gatekeeper
+
+The [install command](#install) avoids this section: it downloads the app with `curl`, which does not quarantine it.
+
+The macOS app is signed ad hoc, not notarized, so a copy downloaded in a browser (the DMG or the zip) is quarantined and Gatekeeper may show messages such as `"KamehaDB" is damaged and can't be opened` or `"KamehaDB" Not Opened`.
+
+To open such a copy, copy `KamehaDB.app` to `Applications` first, then use one of these:
+
+1. Remove the quarantine attribute (this also fixes the "damaged" message):
+
+```bash
+xattr -dr com.apple.quarantine /Applications/KamehaDB.app
+```
+
+2. Or try to open the app once, then go to **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** next to the KamehaDB message, and confirm with **Open**. On macOS 15 (Sequoia) and later, right-click → **Open** no longer skips this check.
 
 ## Tech Stack
 
