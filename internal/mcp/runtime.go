@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/asta-nguyen/kamehadb/internal/engines"
 	"github.com/asta-nguyen/kamehadb/internal/logs"
@@ -207,13 +208,26 @@ func (r *Runtime) bind(port int64) {
 		r.port = int64(listener.Addr().(*net.TCPAddr).Port)
 	}
 	state := &serverState{st: r.st, manager: r.Manager}
-	server := &http.Server{Handler: r.handler(state)}
+	// Header and idle timeouts stop a local client that opens connections and
+	// never finishes a request from holding them forever. No read or write
+	// timeout: a query response can take as long as the query. (Why)
+	server := &http.Server{
+		Handler:           r.handler(state),
+		ReadHeaderTimeout: mcpReadHeaderTimeout,
+		IdleTimeout:       mcpIdleTimeout,
+	}
 	r.server = server
 	go func() { _ = server.Serve(listener) }()
 	r.status = "listening"
 	r.message = ""
 	logs.Info("mcp", fmt.Sprintf("MCP listener listening on 127.0.0.1:%d", r.port))
 }
+
+// MCP HTTP server timeouts; variables so tests can shorten them.
+var (
+	mcpReadHeaderTimeout = 10 * time.Second
+	mcpIdleTimeout       = 2 * time.Minute
+)
 
 func isAddrInUse(err error) bool {
 	var opErr *net.OpError
