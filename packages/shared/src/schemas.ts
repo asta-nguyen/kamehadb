@@ -293,7 +293,13 @@ export function editConnectionProfileSchema(saved: SavedConnectionSecrets = {}) 
 export const EditConnectionProfileSchema = editConnectionProfileSchema();
 export type EditConnectionProfileInput = z.infer<typeof EditConnectionProfileSchema>;
 
-export const UpdateConnectionProfileSchema = BaseCreateSchema.partial();
+/**
+ * Saved secrets never reach the edit form, so an omitted password keeps the
+ * saved one; clearPassword is the explicit way to remove it.
+ */
+export const UpdateConnectionProfileSchema = BaseCreateSchema.partial().extend({
+  clearPassword: z.boolean().optional(),
+});
 export type UpdateConnectionProfileInput = z.infer<typeof UpdateConnectionProfileSchema>;
 
 export const FileDatabaseBackupRequestSchema = z.object({

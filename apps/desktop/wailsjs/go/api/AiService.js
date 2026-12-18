@@ -26,8 +26,8 @@ export function GetChatHistory(arg1, arg2, arg3) {
   return window['go']['api']['AiService']['GetChatHistory'](arg1, arg2, arg3);
 }
 
-export function ListModels(arg1, arg2) {
-  return window['go']['api']['AiService']['ListModels'](arg1, arg2);
+export function ListModels(arg1, arg2, arg3) {
+  return window['go']['api']['AiService']['ListModels'](arg1, arg2, arg3);
 }
 
 export function SaveAISettings(arg1) {

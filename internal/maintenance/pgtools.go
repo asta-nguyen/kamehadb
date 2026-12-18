@@ -25,6 +25,8 @@ type PostgresProfile struct {
 	Username string
 	Password string
 	SSL      bool
+	// ReadOnly is the profile's GUI write policy.
+	ReadOnly bool
 }
 
 // The PostgresToolError variants, as sentinel errors.
@@ -34,7 +36,14 @@ var (
 	ErrMissingHost       = errors.New("The saved PostgreSQL connection is missing a host")
 	ErrMissingDatabase   = errors.New("The saved PostgreSQL connection is missing a database name")
 	ErrMissingUsername   = errors.New("The saved PostgreSQL connection is missing a username")
+	ErrReadOnlyRestore   = errors.New("This connection is read-only. Turn off Read-only in the connection settings to restore into it")
 )
+
+// readOnlySessionOptions makes every transaction psql opens read-only unless
+// the user explicitly turns it off with SET. (What / Why: a read-only profile
+// should not take an accidental write from the terminal; libpq reads PGOPTIONS
+// at connect time, so no server setting or grant is needed.)
+const readOnlySessionOptions = "-c default_transaction_read_only=on"
 
 // LoadPostgresProfile resolves a stored profile to a PostgresProfile with the
 // same field validation as load_postgres_profile.
@@ -49,7 +58,7 @@ func LoadPostgresProfile(st *store.Store, connectionID string) (*PostgresProfile
 	if p.Kind != engines.KindPostgres {
 		return nil, ErrNotPostgres
 	}
-	out := &PostgresProfile{Port: 5432, SSL: p.SSL}
+	out := &PostgresProfile{Port: 5432, SSL: p.SSL, ReadOnly: p.ReadOnly}
 	if p.Host != nil && *p.Host != "" {
 		out.Host = *p.Host
 	} else {
@@ -200,6 +209,16 @@ func (p *PostgresProfile) ConnectionEnv() []string {
 	}
 	if p.SSL {
 		env = append(env, "PGSSLMODE=require")
+	}
+	return env
+}
+
+// TerminalEnv is ConnectionEnv plus, for a read-only profile, PGOPTIONS that
+// default every psql transaction to read-only.
+func (p *PostgresProfile) TerminalEnv() []string {
+	env := p.ConnectionEnv()
+	if p.ReadOnly {
+		env = append(env, "PGOPTIONS="+readOnlySessionOptions)
 	}
 	return env
 }

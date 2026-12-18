@@ -152,8 +152,10 @@ export const api = {
 
   // Bound calls have no AbortSignal — the third arg is accepted for
   // call-site compatibility and ignored.
-  fetchAvailableModels: (baseUrl: string, apiKey?: string, _signal?: AbortSignal) =>
-    ListModels(baseUrl, apiKey ?? '').then((models) => ({ models })),
+  // An empty apiKey lets Go use the provider's saved key, but only for the
+  // provider's saved base URL. (Why: the webview never holds the saved key.)
+  fetchAvailableModels: (provider: string, baseUrl: string, apiKey?: string, _signal?: AbortSignal) =>
+    ListModels(provider, baseUrl, apiKey ?? '').then((models) => ({ models })),
 
   saveAISettings: (input: import('@kamehadb/shared').AISettings) => SaveAISettings(input as never),
 

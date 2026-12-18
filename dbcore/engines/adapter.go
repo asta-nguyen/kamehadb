@@ -36,10 +36,13 @@ type QueryExporter interface {
 }
 
 // ReadOnlyRunner runs a GUI query inside a database-enforced read-only scope
-// (a READ ONLY transaction or a read-only connection). Keyword screening in
-// sqlsafety is only a heuristic; this layer has the database refuse writes to
-// its tables for connections marked read-only. PostgreSQL and MySQL still
-// allow writes to TEMPORARY objects inside a read-only transaction. Engines
+// (a READ ONLY transaction, a read-only connection or setting). Keyword
+// screening in sqlsafety is only a heuristic; this layer has the database
+// refuse writes to its tables for connections marked read-only. PostgreSQL,
+// MySQL and DuckDB still allow writes to TEMPORARY objects inside a
+// read-only transaction; Oracle's does not stop DDL; SQL Server has no
+// read-only mode, so its runner rolls every query back instead. Each
+// adapter's RunQueryReadOnly documents what it does not cover. Engines
 // without it rely on the screening alone.
 type ReadOnlyRunner interface {
 	RunQueryReadOnly(ctx context.Context, input RunQueryInput) (*QueryResult, error)

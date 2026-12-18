@@ -733,11 +733,31 @@ func (a *Adapter) SearchSchema(ctx context.Context, input engines.SchemaSearchIn
 	return out, rows.Err()
 }
 
+// GetTableStats reads the row estimate and sizes from information_schema
+// instead of COUNT(*), which scans the whole table; the UI labels the count
+// as approximate. MySQL 8 serves these columns from a cache that can be up to
+// information_schema_stats_expiry (a day by default) old, so a freshly
+// loaded table would show its old size: this one-table read asks InnoDB
+// directly on a pinned connection and restores the default afterwards.
+// MariaDB, and MySQL before 8.0, have no such cache; a failed SET only
+// leaves the cached figures, so it is not an error.
 func (a *Adapter) GetTableStats(ctx context.Context, tableID string) (*engines.TableStats, error) {
 	schema, table := splitTableID(a.database, tableID)
-	rows, err := a.db.QueryContext(ctx,
+	conn, err := a.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if !a.isMariaDB {
+		if _, err := conn.ExecContext(ctx, "SET SESSION information_schema_stats_expiry = 0"); err == nil {
+			defer func() {
+				_, _ = conn.ExecContext(context.WithoutCancel(ctx), "SET SESSION information_schema_stats_expiry = DEFAULT")
+			}()
+		}
+	}
+	rows, err := conn.QueryContext(ctx,
 		`SELECT
-		  (SELECT COUNT(*) FROM `+a.esc(schema)+`.`+a.esc(table)+`) AS row_count,
+		  COALESCE(t.table_rows, 0) AS row_estimate,
 		  COALESCE(t.data_length + t.index_length, 0) AS total_bytes,
 		  COALESCE(t.data_length, 0) AS data_bytes,
 		  COALESCE(t.index_length, 0) AS index_bytes

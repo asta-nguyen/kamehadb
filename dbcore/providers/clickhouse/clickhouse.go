@@ -21,6 +21,10 @@ const (
 	defaultUser        = "default"
 	defaultDatabase    = "default"
 	testConnectTimeout = 5 * time.Second
+	// readOnlyLevel 2 refuses writes and DDL but still allows the query's
+	// own SETTINGS clause, which level 1 would refuse too.
+	readOnlySetting = "readonly"
+	readOnlyLevel   = 2
 )
 
 func openDB(cp engines.ConnProfile) *sql.DB {
@@ -415,6 +419,18 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 		Truncated:  truncated,
 	}), nil
 }
+
+// RunQueryReadOnly is RunQuery with the per-query setting readonly=2, used
+// for connections marked read-only, so ClickHouse refuses INSERT, DDL and
+// SYSTEM queries and any attempt to lift readonly in the query's SETTINGS.
+// Level 2 rather than 1 keeps other SETTINGS clauses working, and is also
+// accepted by accounts whose profile already sets readonly=2. Temporary
+// tables and SET still work but last only for the one sessionless request.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	return a.RunQuery(ch.Context(ctx, ch.WithSettings(ch.Settings{readOnlySetting: readOnlyLevel})), input)
+}
+
+var _ engines.ReadOnlyRunner = (*Adapter)(nil)
 
 func (a *Adapter) GetDatabaseSizes(ctx context.Context, _ *string) ([]engines.DatabaseSize, error) {
 	rows, err := a.db.QueryContext(ctx,

@@ -19,6 +19,7 @@ import (
 	postgresprovider "github.com/asta-nguyen/kamehadb/dbcore/providers/postgres"
 	"github.com/asta-nguyen/kamehadb/internal/database"
 	appengines "github.com/asta-nguyen/kamehadb/internal/engines"
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 	"github.com/asta-nguyen/kamehadb/internal/maintenance"
 	"github.com/asta-nguyen/kamehadb/internal/mcp"
 	"github.com/asta-nguyen/kamehadb/internal/schema"
@@ -37,6 +38,9 @@ const (
 )
 
 var errConnectionNotFound = errors.New("Connection not found")
+
+// defaultHost is where providers connect when a profile has no host.
+const defaultHost = "localhost"
 
 // HealthResult is the per-connection probe payload.
 type HealthResult struct {
@@ -88,6 +92,14 @@ func (sv *Services) CloseExports()                    { sv.SQL.closeExports() }
 // GUI request ownership is shared across services and ends before adapters.
 func (sv *Services) StartRequests(ctx context.Context) { sv.SQL.requests.start(ctx) }
 func (sv *Services) CloseRequests()                    { sv.SQL.requests.close() }
+
+// CloseAI stops background AI schema index builds before the store and
+// pools close. It lives on the unbound container so the webview cannot call it.
+func (sv *Services) CloseAI() {
+	if !sv.AI.index.close(schemaIndexShutdownWait) {
+		logs.Warn("ai-indexer", "schema index build still running at shutdown")
+	}
+}
 
 // Bound returns the service list for wails Run's Bind option.
 func (sv *Services) Bound() []interface{} {
@@ -198,6 +210,13 @@ func (s *ConnectionsService) UpdateConnection(id string, in store.ProfileInput) 
 	if in.Kind != nil && !appengines.IsValidKind(*in.Kind) {
 		return nil, fmt.Errorf("Invalid database kind: %s", *in.Kind)
 	}
+	clearPassword := in.Password == nil && in.ClearPassword != nil && *in.ClearPassword
+	if clearPassword && engines.IsPasswordRequired(orStr(in.Kind, existing.Kind)) {
+		return nil, fmt.Errorf("Password is required for %s connections", orStr(in.Kind, existing.Kind))
+	}
+	if existing.HasPassword && in.Password == nil && !clearPassword && endpointChanged(in, existing) {
+		return nil, errPasswordReentry
+	}
 	account, err := s.store.GetMCPManagedAccount(id)
 	if err != nil {
 		return nil, err
@@ -213,6 +232,7 @@ func (s *ConnectionsService) UpdateConnection(id string, in store.ProfileInput) 
 			(in.Database != nil && !ptrEq(in.Database, existing.Database)) ||
 			(in.Username != nil && !ptrEq(in.Username, existing.Username)) ||
 			(in.Password != nil && *in.Password != oldPassword) ||
+			clearPassword ||
 			(in.SSL != nil && *in.SSL != existing.SSL) ||
 			(in.FilePath != nil && !ptrEq(in.FilePath, existing.FilePath)) ||
 			(in.ConnectionString != nil && !ptrEq(in.ConnectionString, existing.ConnectionString))
@@ -296,6 +316,10 @@ func (s *ConnectionsService) RestoreFileDatabase(id, inputPath string) (*mainten
 	if profile == nil {
 		return nil, errConnectionNotFound
 	}
+	// A restore replaces the database file, so a read-only profile refuses it. (Why)
+	if profile.ReadOnly {
+		return nil, maintenance.ErrReadOnlyRestore
+	}
 	var res *maintenance.MaintenanceResult
 	// The file may have changed on disk even on error — the after hook drops
 	// the Go-side TTL caches (ListDatabases/Schemas/Tables) and health state
@@ -360,6 +384,57 @@ func (s *ConnectionsService) TestConnection(in store.ProfileInput) (*engines.Tes
 	return res, nil
 }
 
+// errPasswordReentry refuses to send a saved password to a different server.
+var errPasswordReentry = errors.New("Re-enter the password when changing the host, port, username or database type")
+
+// endpointChanged reports whether an edit points the profile at another
+// server or account. A saved password belongs to the endpoint it was typed
+// for, so reusing it after such a change could send it to a host the user
+// never trusted with it. (What / Why)
+//
+// Omitted fields keep their saved value. An empty host means localhost and an
+// empty port means the kind's default, matching how providers connect and how
+// the dialog fills those fields, so an unchanged form is not seen as a move. (How)
+func endpointChanged(in store.ProfileInput, saved *store.Profile) bool {
+	kind := orStr(in.Kind, saved.Kind)
+	if engines.IsFileDatabaseKind(kind) || kind == engines.KindMongoDB {
+		// These kinds never send the profile password field anywhere.
+		return false
+	}
+	if kind != saved.Kind {
+		return true
+	}
+	if in.Host != nil && normalizedHost(strOf(in.Host)) != normalizedHost(strOf(saved.Host)) {
+		return true
+	}
+	if in.Port != nil && normalizedPort(kind, in.Port) != normalizedPort(kind, saved.Port) {
+		return true
+	}
+	return in.Username != nil && strings.TrimSpace(*in.Username) != strings.TrimSpace(strOf(saved.Username))
+}
+
+func normalizedHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return defaultHost
+	}
+	return host
+}
+
+func normalizedPort(kind string, port *int64) int64 {
+	if port == nil || *port == 0 {
+		return int64(engines.DefaultPorts[kind])
+	}
+	return *port
+}
+
+func orStr(v *string, fallback string) string {
+	if v == nil {
+		return fallback
+	}
+	return *v
+}
+
 // TestSavedConnection probes edited dialog values for a saved profile. The
 // webview never receives saved secrets, so an empty password or connection
 // string means "use the saved one", decrypted here in Go, matching the edit
@@ -376,6 +451,9 @@ func (s *ConnectionsService) TestSavedConnection(id string, in store.ProfileInpu
 		return nil, errConnectionNotFound
 	}
 	if strOf(in.Password) == "" && saved.HasPassword {
+		if endpointChanged(in, saved) {
+			return &engines.TestConnectionResult{Success: false, Message: errPasswordReentry.Error()}, nil
+		}
 		password, err := s.store.GetProfilePassword(id)
 		if err != nil {
 			return nil, err
@@ -408,11 +486,13 @@ func (s *ConnectionsService) CheckConnectionHealth(id string) (*engines.TestConn
 	return res, nil
 }
 
-// testConnectionByKind mirrors the sidecar's centralized dispatch: stored
-// SQL profiles reuse their pooled provider; other kinds run a fresh
-// uncached probe through the registry (dialog input has no connectionID).
+// testConnectionByKind mirrors the sidecar's centralized dispatch: a stored
+// SQL profile whose pool is already open reuses it; anything else runs a
+// fresh uncached probe through the registry. (What)
+// Why: probing through s.db.Get opened and kept a pool for every saved
+// profile on each health round, even ones the user never opened.
 func (s *ConnectionsService) testConnectionByKind(connectionID string, cp engines.ConnProfile) (*engines.TestConnectionResult, error) {
-	if connectionID != "" && engines.IsSQLKind(cp.Kind) {
+	if connectionID != "" && engines.IsSQLKind(cp.Kind) && s.db.Has(connectionID) {
 		adapter, err := s.db.Get(s.ctxOrBG(), connectionID)
 		if err != nil {
 			return nil, err
@@ -450,6 +530,9 @@ func (s *ConnectionsService) ctxOrBG() context.Context {
 	}
 	return context.Background()
 }
+
+// healthCheckConcurrency caps the probes one health round runs at once.
+const healthCheckConcurrency = 8
 
 // healthCall is the singleflight entry bounding drivers without native
 // cancellation to one in-flight probe per connection (TS activeHealthChecks).
@@ -514,11 +597,16 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 	results := make(map[string]HealthResult, len(profiles))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// Bound concurrent probes so a long profile list doesn't open dozens of
+	// connections at once. (Why)
+	slots := make(chan struct{}, healthCheckConcurrency)
 	for _, p := range profiles {
 		p := p
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			cp, err := s.store.ProfileForConnect(p.ID)
 			var res *engines.TestConnectionResult
 			start := time.Now()

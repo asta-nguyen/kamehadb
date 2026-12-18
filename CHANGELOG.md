@@ -13,6 +13,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **Read-only enforced by the database for more engines** — read-only SQL Server, Oracle, ClickHouse and DuckDB profiles now run GUI queries in a read-only (or always rolled back) session, not only behind the keyword check.
+- **Read-only covers the psql terminal and restores** — the psql terminal of a read-only Postgres profile starts with `default_transaction_read_only=on`, and restores into a read-only profile are refused. Profiles are read-only by default, so turn Read-only off in the connection settings before restoring into a database.
+- **Saved AI API keys stay in Go** — AI settings no longer send saved API keys to the UI. Leaving the key empty keeps the saved key only while the Base URL stays the same, and a **Clear saved key** link removes it.
+- **Faster SQLite and MySQL schema browsing** — SQLite metadata reads no longer wait behind a long-running query on the same file, and SQLite and MySQL table lists show estimated row counts instead of running `COUNT(*)` on every table.
+- **Lower memory pressure** — the app no longer caps the Go heap at 128 MB, which made garbage collection run almost continuously with large results open; it collects more often by default instead (`GOGC=50`, overridable).
+- **Lighter health checks** — background health checks reuse open connections, no longer leave a pool open for a connection you have not opened, and check at most 8 connections at a time.
+- **Smaller startup bundle** — the AI chat panel and release-notes renderer load on first use; the main script drops from 1,092 KB to 883 KB.
 - **Lighter query results** — SQL results cross from Go to the UI as a column list plus positional rows, and each row is encoded once while the result budget admits it. A 30,000-row Postgres query takes about 165 ms and 69 MB instead of 290 ms and 108 MB, and its payload drops from 5.8 MB to 3.5 MB.
 - **Saved connection secrets stay in Go** — connection lists no longer send decrypted connection strings to the UI; profiles only say whether a password or connection string is saved. Leaving the field empty while editing keeps the saved value, and testing an edited saved connection uses it from the store.
 - **Redis Console discovery** — the Redis key browser has an **Open Redis Console** button, and the console shows the platform's correct Run shortcut.
@@ -21,6 +28,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Saved password follows a changed server** — changing a saved connection's host, port, user name or engine now asks for the password again instead of sending the saved one to the new server, and a **Clear saved password** link removes a saved password.
+- **MCP bearer token encrypted at rest** — the MCP token is sealed like other secrets; a plain token from an earlier version is encrypted on first start.
+- **MCP Postgres account password** — the managed MCP role is created with a SCRAM-SHA-256 (or MD5 before PostgreSQL 10) verifier, so the plain password no longer appears in server statement logs.
+- **MCP server timeouts** — the local MCP HTTP server closes connections that stall while sending headers or sit idle.
+- **Postgres autocomplete and AI context** — a foreign key no longer names a referenced table that the connected user cannot access.
+- **AI index on quit** — a background AI schema index build is cancelled when the app quits.
+- **Update check version** — the fallback version for the update check now comes from `package.json` instead of a stale constant.
 - **SQL JSON cell editing** — objects and arrays open as JSON text instead of `[object Object]`, and closing an unchanged JSON edit does not send an update.
 - **MCP account setup on macOS** — creating and revoking managed read-only accounts now uses in-app confirmation dialogs instead of WebView prompts that could silently cancel the operation.
 - **Landing page on phones** — the footer no longer overflows the viewport, a menu button exposes Features/Download/Changelog/Team (the home page now uses the same nav as the other pages), the 3D hero is skipped on small screens, and the schema diagram pans sideways instead of overlapping and clipping its tables.

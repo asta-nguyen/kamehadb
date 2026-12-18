@@ -48,33 +48,109 @@ func NewAiService(st *store.Store, lookup appengines.SQLLookup, mongoSvc *MongoS
 
 // --- settings -------------------------------------------------------------
 
-func (s *AiService) GetAISettings() (*store.AISettings, error) {
-	return s.st.GetAISettings()
+// AIProviderView is one provider's settings as the webview sees them.
+// What: the saved API key never leaves Go; HasAPIKey says whether one is saved.
+// Why: a key decrypted into the webview can be read by any script or devtools
+// session there, and the UI only needs to know that a key exists.
+// How: on save, an empty APIKey keeps the saved key for the same base URL,
+// ClearAPIKey removes it, and a non-empty APIKey replaces it.
+type AIProviderView struct {
+	Enabled     bool   `json:"enabled"`
+	Model       string `json:"model"`
+	BaseURL     string `json:"baseUrl"`
+	APIKey      string `json:"apiKey"`
+	HasAPIKey   bool   `json:"hasApiKey"`
+	ClearAPIKey bool   `json:"clearApiKey,omitempty"`
+}
+
+// AISettingsView is the AI settings shape exchanged with the webview.
+type AISettingsView struct {
+	ActiveProvider string                    `json:"activeProvider"`
+	Providers      map[string]AIProviderView `json:"providers"`
+}
+
+// GetAISettings returns the settings with every API key blanked out.
+func (s *AiService) GetAISettings() (*AISettingsView, error) {
+	settings, err := s.st.GetAISettings()
+	if err != nil {
+		return nil, err
+	}
+	view := &AISettingsView{ActiveProvider: settings.ActiveProvider, Providers: make(map[string]AIProviderView, len(settings.Providers))}
+	for name, cfg := range settings.Providers {
+		view.Providers[name] = AIProviderView{
+			Enabled:   cfg.Enabled,
+			Model:     cfg.Model,
+			BaseURL:   cfg.BaseURL,
+			HasAPIKey: cfg.APIKey != "",
+		}
+	}
+	return view, nil
+}
+
+// sameBaseURL compares two provider base URLs the way the store normalizes
+// them (trimmed, no trailing slash).
+func sameBaseURL(a, b string) bool {
+	norm := func(v string) string { return strings.TrimRight(strings.TrimSpace(v), "/") }
+	return norm(a) == norm(b)
+}
+
+// mergeAISettings resolves the webview's view against the saved settings.
+// What: blank keys keep the saved key only while the base URL is unchanged.
+// Why: a saved key must not follow the user to another endpoint, where it
+// would be sent to a server it was never meant for. Providers the input omits
+// keep their saved config.
+func mergeAISettings(saved *store.AISettings, input AISettingsView) store.AISettings {
+	merged := store.AISettings{ActiveProvider: input.ActiveProvider, Providers: make(map[string]store.AIProviderConfig, len(saved.Providers))}
+	for name, cfg := range saved.Providers {
+		merged.Providers[name] = cfg
+	}
+	for name, in := range input.Providers {
+		key := strings.TrimSpace(in.APIKey)
+		if key == "" && !in.ClearAPIKey {
+			if prev, ok := saved.Providers[name]; ok && sameBaseURL(prev.BaseURL, in.BaseURL) {
+				key = prev.APIKey
+			}
+		}
+		merged.Providers[name] = store.AIProviderConfig{Enabled: in.Enabled, Model: in.Model, BaseURL: in.BaseURL, APIKey: key}
+	}
+	return merged
 }
 
 // SaveAISettings mirrors POST /ai/settings including the active-provider
-// validation.
-func (s *AiService) SaveAISettings(input store.AISettings) error {
-	active, ok := input.Providers[input.ActiveProvider]
+// validation, run on the merged settings so a kept key counts.
+func (s *AiService) SaveAISettings(input AISettingsView) error {
+	saved, err := s.st.GetAISettings()
+	if err != nil {
+		return err
+	}
+	merged := mergeAISettings(saved, input)
+	active, ok := merged.Providers[merged.ActiveProvider]
 	if !ok || !active.Enabled {
 		return errors.New("Active provider must be enabled")
 	}
-	if msg := ai.ValidateConfig(input.ActiveProvider, ai.ProviderConfig(active)); msg != "" {
+	if msg := ai.ValidateConfig(merged.ActiveProvider, ai.ProviderConfig(active)); msg != "" {
 		return errors.New(msg)
 	}
-	return s.st.SaveAISettings(input)
+	return s.st.SaveAISettings(merged)
 }
 
 // --- models proxy ---------------------------------------------------------
 
 // ListModels proxies {baseUrl}/models with the same SSRF guard as the route.
-func (s *AiService) ListModels(baseURL, apiKey string) ([]string, error) {
+// An empty apiKey falls back to the provider's saved key, but only when
+// baseURL is the provider's saved base URL. (What / Why: the webview no
+// longer holds the saved key, and that key must only go to its own endpoint.)
+func (s *AiService) ListModels(provider, baseURL, apiKey string) ([]string, error) {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		return nil, errors.New("baseUrl is required")
 	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Hostname() == "" {
+	apiKey, err := s.modelsAPIKey(provider, baseURL, apiKey)
+	if err != nil {
+		return nil, err
+	}
+	parsed, perr := url.Parse(baseURL)
+	if perr != nil || parsed.Hostname() == "" {
 		return nil, errors.New("The provided baseUrl is not a valid URL")
 	}
 	host := parsed.Hostname()
@@ -118,6 +194,22 @@ func (s *AiService) ListModels(baseURL, apiKey string) ([]string, error) {
 		}
 	}
 	return models, nil
+}
+
+// modelsAPIKey picks the key for a models request: the typed key if any,
+// else the provider's saved key when baseURL is its saved base URL.
+func (s *AiService) modelsAPIKey(provider, baseURL, apiKey string) (string, error) {
+	if strings.TrimSpace(apiKey) != "" || provider == "" {
+		return apiKey, nil
+	}
+	settings, err := s.st.GetAISettings()
+	if err != nil {
+		return "", err
+	}
+	if cfg, ok := settings.Providers[provider]; ok && sameBaseURL(cfg.BaseURL, baseURL) {
+		return cfg.APIKey, nil
+	}
+	return "", nil
 }
 
 // blockedModelHost rejects localhost, private/link-local IPs, .local/.internal

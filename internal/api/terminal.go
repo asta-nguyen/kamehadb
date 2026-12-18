@@ -66,7 +66,7 @@ func (s *TerminalService) StartPostgresPsqlSession(connectionID string, cols, ro
 	}
 
 	var sessionID string
-	sessionID, err = s.term.SpawnWithSink(program, args, uint16(cols), uint16(rows), profile.ConnectionEnv(),
+	sessionID, err = s.term.SpawnWithSink(program, args, uint16(cols), uint16(rows), profile.TerminalEnv(),
 		func(output []byte, exitCode int, exited bool) {
 			if exited {
 				message := "psql session ended"

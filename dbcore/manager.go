@@ -59,6 +59,21 @@ type entry struct {
 	closeErr error         // provider close result, written before closeCh closes
 }
 
+// Has reports whether connectionID has a live (not retired) provider entry,
+// without creating one. Background probes use it to avoid opening a pool for
+// a connection the user never opened. (What / Why)
+func (m *Manager) Has(connectionID string) bool {
+	m.mu.Lock()
+	e := m.entries[connectionID]
+	m.mu.Unlock()
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.retired
+}
+
 // ConfigGuard holds config-scoped protection through provider acquisition;
 // callers release it after the lookup returns, including on errors.
 type ConfigGuard func(Config) (release func(), err error)

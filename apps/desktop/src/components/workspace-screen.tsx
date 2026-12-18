@@ -1,16 +1,34 @@
 import { Button } from '@/components/ui/button';
-import { AIChatPanel } from '@/components/ai-chat-panel';
+import { Spinner } from '@/components/ui/spinner';
 import { DbIcon } from '@/components/db-icon';
 import { WorkspaceContent } from '@/components/workspace-content';
 import { WorkspaceTabBar } from '@/components/workspace-tab-bar';
 import { useConnections } from '@/hooks/use-connections';
-import { GREETINGS, KIND_LABELS, KINDS, PROMPTS } from '@/lib/constants';
+import { AI_CHAT_PANEL_DEFAULT_WIDTH, GREETINGS, KIND_LABELS, KINDS, PROMPTS } from '@/lib/constants';
 import { isSqlKind } from '@/lib/constants';
 import { appStore, closeAiChatPanel, openDatabaseStatsTab, openGraphTab, openNewQueryTab } from '@/store';
 import { useStore } from '@tanstack/react-store';
 import { BarChart3, Share2, Terminal } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
 import type { WorkspaceTab } from '@/lib/types';
+
+// Load the AI chat panel on first open instead of at startup: it pulls in
+// react-markdown, remark-gfm and highlight.js, which have no reason to be in
+// the startup chunk because the panel always starts closed.
+const AIChatPanel = lazy(() => import('@/components/ai-chat-panel').then((m) => ({ default: m.AIChatPanel })));
+
+// Hold the panel's default width while its chunk loads so the workspace does
+// not jump sideways when the real panel mounts.
+function AIChatPanelFallback() {
+  return (
+    <aside
+      className="border-l border-border bg-background flex shrink-0 h-full items-center justify-center"
+      style={{ width: AI_CHAT_PANEL_DEFAULT_WIDTH }}
+    >
+      <Spinner size="sm" />
+    </aside>
+  );
+}
 
 /** Render the active tab from openedTabs via WorkspaceContent. Shared by the
  * federated-tab early return and the normal return path to avoid duplicating
@@ -171,7 +189,11 @@ export function MainLayout() {
           <Workspace />
         </div>
       </main>
-      {aiPanelConnectionId && <AIChatPanel connectionId={aiPanelConnectionId} onClose={closeAiChatPanel} />}
+      {aiPanelConnectionId && (
+        <Suspense fallback={<AIChatPanelFallback />}>
+          <AIChatPanel connectionId={aiPanelConnectionId} onClose={closeAiChatPanel} />
+        </Suspense>
+      )}
     </div>
   );
 }

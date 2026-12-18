@@ -49,6 +49,7 @@ import { KIND } from '@kamehadb/shared';
 import type { PendingAiPrompt } from '@/lib/types';
 import { api } from '@/lib/api';
 import { QUERY_KEYS } from '@/lib/query-keys';
+import { AI_CHAT_PANEL_DEFAULT_WIDTH } from '@/lib/constants';
 
 /**
  * Render the pre-sanitized highlight tree without ever injecting raw HTML.
@@ -438,7 +439,7 @@ const CHAT_MODE_CONFIG = {
   },
 } as const;
 
-export function AIChatPanel({ connectionId, onClose, width = 360 }: AIChatPanelProps) {
+export function AIChatPanel({ connectionId, onClose, width = AI_CHAT_PANEL_DEFAULT_WIDTH }: AIChatPanelProps) {
   const [widthOverride, setWidthOverride] = useState<number | null>(null);
   const [isResizing, setIsResizing] = useState(false);
   const panelWidth = widthOverride ?? width;

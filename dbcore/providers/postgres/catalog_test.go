@@ -306,3 +306,80 @@ func TestVectorColumnOutsideSearchPath(t *testing.T) {
 	}
 	check("GetTableColumns", cols)
 }
+
+// Autocomplete and the AI index must not name a table the user has no
+// access to, not even as the target of a foreign key on a table they can
+// read. (Why)
+func TestCatalogHidesTablesWithoutPrivilege(t *testing.T) {
+	dsn := os.Getenv("KAMEHADB_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("set KAMEHADB_TEST_POSTGRES to a Postgres URL to run")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 1 // SET ROLE below must apply to every query
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	a := &Adapter{pool: pool}
+	suffix := time.Now().UnixNano()
+	schema := fmt.Sprintf("kamehadb_priv_test_%d", suffix)
+	role := fmt.Sprintf("kamehadb_priv_role_%d", suffix)
+	if _, err := pool.Exec(ctx, "CREATE ROLE "+role); err != nil {
+		t.Skipf("fixture cannot create roles: %v", err)
+	}
+	defer func() {
+		bg := context.Background()
+		_, _ = pool.Exec(bg, "RESET ROLE")
+		if _, err := pool.Exec(bg, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop %s: %v", schema, err)
+		}
+		if _, err := pool.Exec(bg, "DROP ROLE "+role); err != nil {
+			t.Errorf("drop %s: %v", role, err)
+		}
+	}()
+	for _, stmt := range []string{
+		"CREATE SCHEMA " + schema,
+		fmt.Sprintf("CREATE TABLE %s.secret_t (id int PRIMARY KEY, v text)", schema),
+		fmt.Sprintf("CREATE TABLE %s.open_t (id int PRIMARY KEY, s int REFERENCES %s.secret_t (id))", schema, schema),
+		fmt.Sprintf("GRANT USAGE ON SCHEMA %s TO %s", schema, role),
+		fmt.Sprintf("GRANT SELECT ON %s.open_t TO %s", schema, role),
+		"SET ROLE " + role,
+	} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tables, err := a.GetCompletions(ctx, &schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tables) != 1 || tables[0].Name != "open_t" {
+		t.Fatalf("completions list %+v, want only open_t", tables)
+	}
+	for _, c := range tables[0].Columns {
+		if c.ForeignKey != nil {
+			t.Fatalf("column %s names hidden table %+v", c.Name, c.ForeignKey)
+		}
+	}
+	described, err := a.DescribeSchema(ctx, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range described {
+		if d.Table.Name == "secret_t" {
+			t.Fatal("DescribeSchema lists secret_t")
+		}
+		for _, c := range d.Columns {
+			if c.ForeignKey != nil {
+				t.Fatalf("DescribeSchema: %s.%s names hidden table", d.Table.Name, c.Name)
+			}
+		}
+	}
+}

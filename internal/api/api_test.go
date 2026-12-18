@@ -279,7 +279,8 @@ func TestRestoreFileDatabaseClearsCachesOnError(t *testing.T) {
 	defer st.Close()
 
 	name, kind, fp := "filedb", engines.KindSQLite, t.TempDir()+"/profile.db"
-	profile, err := st.CreateProfile(store.ProfileInput{Name: &name, Kind: &kind, FilePath: &fp})
+	writable := false // read-only profiles refuse a restore outright
+	profile, err := st.CreateProfile(store.ProfileInput{Name: &name, Kind: &kind, FilePath: &fp, ReadOnly: &writable})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +307,8 @@ func TestRestoreFileDatabaseClearsCachesForSameFileProfiles(t *testing.T) {
 
 	shared := t.TempDir() + "/shared.db"
 	name1, name2, kind := "p1", "p2", engines.KindSQLite
-	p1, err := st.CreateProfile(store.ProfileInput{Name: &name1, Kind: &kind, FilePath: &shared})
+	writable := false // read-only profiles refuse a restore outright
+	p1, err := st.CreateProfile(store.ProfileInput{Name: &name1, Kind: &kind, FilePath: &shared, ReadOnly: &writable})
 	if err != nil {
 		t.Fatal(err)
 	}

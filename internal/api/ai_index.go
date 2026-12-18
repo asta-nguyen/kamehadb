@@ -21,6 +21,9 @@ const (
 	schemaIndexRefresh = 10 * time.Minute
 	// schemaIndexTimeout bounds one background build, embeddings included.
 	schemaIndexTimeout = 5 * time.Minute
+	// schemaIndexShutdownWait bounds how long app shutdown waits for a
+	// cancelled build to return before the store and pools are closed.
+	schemaIndexShutdownWait = 5 * time.Second
 )
 
 // schemaIndexBuilder is ai.BuildSchemaIndex; tests replace it.
@@ -49,9 +52,15 @@ type schemaIndexer struct {
 	build  schemaIndexBuilder
 	now    func() time.Time
 
-	mu    sync.Mutex
-	state map[string]*schemaIndexState
-	wg    sync.WaitGroup
+	// root is cancelled by close, so builds stop when the app shuts down
+	// instead of writing to a closed store for up to schemaIndexTimeout.
+	root       context.Context
+	cancelRoot context.CancelFunc
+
+	mu     sync.Mutex
+	state  map[string]*schemaIndexState
+	closed bool
+	wg     sync.WaitGroup
 }
 
 type schemaIndexState struct {
@@ -69,12 +78,15 @@ type schemaIndexState struct {
 }
 
 func newSchemaIndexer(st *store.Store, lookup appengines.SQLLookup) *schemaIndexer {
+	root, cancel := context.WithCancel(context.Background())
 	return &schemaIndexer{
-		st:     st,
-		lookup: lookup,
-		build:  ai.BuildSchemaIndex,
-		now:    time.Now,
-		state:  map[string]*schemaIndexState{},
+		st:         st,
+		lookup:     lookup,
+		build:      ai.BuildSchemaIndex,
+		now:        time.Now,
+		root:       root,
+		cancelRoot: cancel,
+		state:      map[string]*schemaIndexState{},
 	}
 }
 
@@ -82,6 +94,10 @@ func newSchemaIndexer(st *store.Store, lookup appengines.SQLLookup) *schemaIndex
 // missing or due for a refresh, and reports whether it started one.
 func (x *schemaIndexer) ensure(connectionID, provider string, config ai.ProviderConfig) bool {
 	x.mu.Lock()
+	if x.closed {
+		x.mu.Unlock()
+		return false
+	}
 	st := x.state[connectionID]
 	if st == nil {
 		st = &schemaIndexState{}
@@ -113,7 +129,7 @@ func (x *schemaIndexer) ready(connectionID, provider string) bool {
 
 func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderConfig, gen int) {
 	defer x.wg.Done()
-	ctx, cancel := context.WithTimeout(context.Background(), schemaIndexTimeout)
+	ctx, cancel := context.WithTimeout(x.root, schemaIndexTimeout)
 	defer cancel()
 	start := x.now()
 	count, err := x.buildOnce(ctx, connectionID, provider, config)
@@ -170,3 +186,28 @@ func (x *schemaIndexer) invalidate(connectionID string) {
 
 // wait blocks until running builds finish (tests).
 func (x *schemaIndexer) wait() { x.wg.Wait() }
+
+// close cancels running builds, refuses new ones and waits up to timeout for
+// the running ones to return. It reports whether they all returned in time.
+// What: called once at app shutdown, before the store and pools close.
+// Why: a build left running would keep querying a closed pool and writing
+// to a closed store. How: cancelling root cancels every build's context, and
+// the bounded wait keeps a build that ignores its context from blocking quit.
+func (x *schemaIndexer) close(timeout time.Duration) bool {
+	x.mu.Lock()
+	x.closed = true
+	x.mu.Unlock()
+	x.cancelRoot()
+
+	done := make(chan struct{})
+	go func() {
+		x.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}

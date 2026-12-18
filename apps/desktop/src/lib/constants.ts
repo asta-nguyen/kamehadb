@@ -100,6 +100,7 @@ export const GROUP_LABELS = KIND_LABELS;
 export const SIDEBAR_MIN_WIDTH = 250;
 export const SIDEBAR_MAX_WIDTH = 400;
 export const SIDEBAR_DEFAULT_WIDTH = 300;
+export const AI_CHAT_PANEL_DEFAULT_WIDTH = 360;
 
 export const KINDS: DbKind[] = [...ALL_KINDS];
 
