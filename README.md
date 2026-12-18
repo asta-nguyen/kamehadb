@@ -167,7 +167,7 @@ The [install command](#install) avoids this section: it downloads the app with `
 
 The macOS app is signed ad hoc, not notarized, so a copy downloaded in a browser (the DMG or the zip) is quarantined and Gatekeeper may show messages such as `"KamehaDB" is damaged and can't be opened` or `"KamehaDB" Not Opened`.
 
-To open such a copy, copy `KamehaDB.app` to `Applications` first, then use one of these:
+To open such a copy, drag `KamehaDB.app` from the DMG to `/Applications` first, then use one of these:
 
 1. Remove the quarantine attribute (this also fixes the "damaged" message):
 
