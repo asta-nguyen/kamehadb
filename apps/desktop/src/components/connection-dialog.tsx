@@ -116,6 +116,15 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rootCAInputRef = useRef<HTMLInputElement>(null);
   const [passwordCleared, setPasswordCleared] = useState(false);
+  // Clearing the saved password is not a form field, so the watcher below
+  // misses it; it changes what the next test sends, so the old result goes.
+  const handlePasswordClearedChange = useCallback(
+    (cleared: boolean) => {
+      setPasswordCleared(cleared);
+      resetConnectionTest();
+    },
+    [resetConnectionTest],
+  );
 
   const form = useForm<CreateConnectionProfileInput>({
     resolver: zodResolver(
@@ -347,7 +356,7 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
               hasSavedPassword={editConnection?.hasPassword}
               hasSavedConnectionString={editConnection?.hasConnectionString}
               passwordCleared={passwordCleared}
-              onPasswordClearedChange={setPasswordCleared}
+              onPasswordClearedChange={handlePasswordClearedChange}
               isEditing={isEditing}
             />
 

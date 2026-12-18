@@ -604,7 +604,7 @@ type healthCall struct {
 	result *engines.TestConnectionResult
 }
 
-func (s *ConnectionsService) activeHealthCheck(id string, cp engines.ConnProfile) *engines.TestConnectionResult {
+func (s *ConnectionsService) activeHealthCheck(id string, cp engines.ConnProfile, slots chan struct{}) *engines.TestConnectionResult {
 	s.inflightMu.Lock()
 	if c, ok := s.inflight[id]; ok {
 		s.inflightMu.Unlock()
@@ -614,6 +614,12 @@ func (s *ConnectionsService) activeHealthCheck(id string, cp engines.ConnProfile
 	c := &healthCall{done: make(chan struct{})}
 	s.inflight[id] = c
 	s.inflightMu.Unlock()
+	// Only a new probe takes a slot; a later round joins it above instead of
+	// queueing another one for the same connection.
+	if slots != nil {
+		slots <- struct{}{}
+		defer func() { <-slots }()
+	}
 
 	var res *engines.TestConnectionResult
 	var err error
@@ -660,27 +666,24 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 	results := make(map[string]HealthResult, len(profiles))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	// Bound concurrent probes so a long profile list doesn't open dozens of
-	// connections at once. (Why)
+	// Bound the probes this round starts so a long profile list doesn't open
+	// dozens of connections at once. A probe holds its slot until it returns,
+	// so slow probes count toward the limit, but callers wait at most
+	// connTestTimeout: a probe that never returns cannot stall the round.
+	// (Why)
 	slots := make(chan struct{}, healthCheckConcurrency)
 	for _, p := range profiles {
 		p := p
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			slots <- struct{}{}
-			release := func() { <-slots }
 			cp, err := s.store.ProfileForConnect(p.ID)
 			var res *engines.TestConnectionResult
 			start := time.Now()
 			if err != nil {
-				release()
 				res = &engines.TestConnectionResult{Success: false, Message: err.Error()}
 			} else {
-				// The slot is held until the probe itself returns, not until
-				// this caller times out, so slow probes still count toward
-				// the limit. (Why)
-				res = s.timedCheck(p.ID, cp, release)
+				res = s.timedCheck(p.ID, cp, slots)
 			}
 			latency := float64(time.Since(start).Microseconds()) / 1000
 			mu.Lock()
@@ -697,13 +700,12 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 }
 
 // timedCheck mirrors withTimeout: caller gets a timeout result while the
-// underlying probe stays in the inflight map for the next round. done runs
-// when the probe returns, which can be after timedCheck has returned.
-func (s *ConnectionsService) timedCheck(id string, cp engines.ConnProfile, done func()) *engines.TestConnectionResult {
+// underlying probe stays in the inflight map for the next round. A probe that
+// is still waiting for one of slots when the caller gives up also stays there.
+func (s *ConnectionsService) timedCheck(id string, cp engines.ConnProfile, slots chan struct{}) *engines.TestConnectionResult {
 	resCh := make(chan *engines.TestConnectionResult, 1)
 	go func() {
-		defer done()
-		resCh <- s.activeHealthCheck(id, cp)
+		resCh <- s.activeHealthCheck(id, cp, slots)
 	}()
 	select {
 	case r := <-resCh:

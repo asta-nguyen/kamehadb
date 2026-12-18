@@ -92,13 +92,16 @@ func TestHealthRoundIsBoundedAndOpensNoPools(t *testing.T) {
 	}
 }
 
-// hangingProbeAdapter outlives the caller's timeout.
+// hangingProbeAdapter outlives the caller's timeout: it sleeps, or blocks
+// until block is closed when block is set.
 type hangingProbeAdapter struct {
 	engines.UnsupportedAdapter
-	running, peak *atomic.Int32
+	running, peak, started *atomic.Int32
+	block                  chan struct{}
 }
 
 func (a *hangingProbeAdapter) TestConnection(context.Context) (*engines.TestConnectionResult, error) {
+	a.started.Add(1)
 	n := a.running.Add(1)
 	for {
 		p := a.peak.Load()
@@ -106,16 +109,19 @@ func (a *hangingProbeAdapter) TestConnection(context.Context) (*engines.TestConn
 			break
 		}
 	}
-	time.Sleep(150 * time.Millisecond)
+	if a.block != nil {
+		<-a.block
+	} else {
+		time.Sleep(150 * time.Millisecond)
+	}
 	a.running.Add(-1)
 	return &engines.TestConnectionResult{Success: true}, nil
 }
 
 func (a *hangingProbeAdapter) Close() error { return nil }
 
-// A probe that outlives its caller's timeout keeps its slot, so the limit
-// bounds live probes, not only waiting callers. (Why)
-func TestHealthRoundHoldsSlotUntilProbeReturns(t *testing.T) {
+func healthRoundService(t *testing.T, a *hangingProbeAdapter, profiles int) *ConnectionsService {
+	t.Helper()
 	old := connTestTimeout
 	connTestTimeout = 10 * time.Millisecond
 	t.Cleanup(func() { connTestTimeout = old })
@@ -124,28 +130,72 @@ func TestHealthRoundHoldsSlotUntilProbeReturns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { st.Close() })
 	db := testDBEmpty(t, st)
-	var running, peak atomic.Int32
 	if err := db.Registry.Register(engines.KindSQLite, func(context.Context, dbcore.Config) (dbcore.Provider, error) {
-		return dbcore.NewSQLProvider(&hangingProbeAdapter{running: &running, peak: &peak}), nil
+		return dbcore.NewSQLProvider(a), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for i := range healthCheckConcurrency + 4 {
+	for i := range profiles {
 		name, kind, path := fmt.Sprintf("p%d", i), engines.KindSQLite, filepath.Join(t.TempDir(), "x.db")
 		if _, err := st.CreateProfile(store.ProfileInput{Name: &name, Kind: &kind, FilePath: &path}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := NewConnectionsService(st, db).CheckAllHealth(); err != nil {
+	return NewConnectionsService(st, db)
+}
+
+// A probe that outlives its caller's timeout keeps its slot, so the limit
+// bounds live probes, not only waiting callers. (Why)
+func TestHealthRoundHoldsSlotUntilProbeReturns(t *testing.T) {
+	var running, peak, started atomic.Int32
+	profiles := healthCheckConcurrency + 4
+	svc := healthRoundService(t, &hangingProbeAdapter{running: &running, peak: &peak, started: &started}, profiles)
+	if _, err := svc.CheckAllHealth(); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for running.Load() > 0 && time.Now().Before(deadline) {
+	for (started.Load() < int32(profiles) || running.Load() > 0) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
+	}
+	if got := started.Load(); got != int32(profiles) {
+		t.Fatalf("%d of %d probes ran", got, profiles)
 	}
 	if got := peak.Load(); got > healthCheckConcurrency {
 		t.Fatalf("peak live probes = %d, want <= %d", got, healthCheckConcurrency)
+	}
+}
+
+// Probes that never return use up every slot, yet the round still ends with
+// timeouts, and the next round joins them instead of starting more. (Why)
+func TestHealthRoundEndsWhenProbesNeverReturn(t *testing.T) {
+	var running, peak, started atomic.Int32
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	profiles := healthCheckConcurrency + 4
+	svc := healthRoundService(t, &hangingProbeAdapter{running: &running, peak: &peak, started: &started, block: block}, profiles)
+	for round := range 2 {
+		done := make(chan map[string]HealthResult, 1)
+		go func() {
+			res, _ := svc.CheckAllHealth()
+			done <- res
+		}()
+		select {
+		case res := <-done:
+			if len(res) != profiles {
+				t.Fatalf("round %d: %d results, want %d", round, len(res), profiles)
+			}
+			for id, r := range res {
+				if r.Success {
+					t.Fatalf("round %d: %s reported healthy while its probe hangs", round, id)
+				}
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("round %d never ended", round)
+		}
+	}
+	if got := started.Load(); got != healthCheckConcurrency {
+		t.Fatalf("probes started = %d, want %d", got, healthCheckConcurrency)
 	}
 }

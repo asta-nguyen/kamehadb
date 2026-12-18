@@ -48,13 +48,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Install script paths** — the Linux desktop entry quotes the install path, so a data directory with spaces, quotes or `$` still launches the app.
 - **mongosh install race** — opening a Mongo shell while the bundled mongosh is still installing waits for the install instead of starting a half-written copy.
 - **AI schema index** — changing the embedding endpoint (Base URL) or model dimension rebuilds the index instead of mixing vectors (also when the model returns vectors of a new size under the same name), a one-item embedding batch is retried correctly, and editing a connection while an index build starts can no longer leave the old schema marked current.
-- **Connection test** — a result is cleared when a field that changes the connection is edited, credentials in driver errors are redacted, a test of a saved profile uses its saved host and port for fields the request leaves out, a cleared saved password is not used, and switching a saved profile to MongoDB or a file database tests the typed values without reading the saved password.
+- **Connection test** — a result is cleared when a field that changes the connection is edited or the saved password is cleared, credentials in driver errors are redacted, a test of a saved profile uses its saved host and port for fields the request leaves out, a cleared saved password is not used, and switching a saved profile to MongoDB or a file database tests the typed values without reading the saved password.
 - **Saved password and socket paths** — a case-only change to a Unix socket path now counts as a new server and asks for the password again.
 - **AI settings save errors** — a failed save (for example a changed Base URL whose saved key no longer applies) now shows the error instead of doing nothing.
 - **AI prompts from the schema tree or query history** — a prompt queued for one connection is no longer sent to another connection's chat.
 - **Read-only SQL Server timeout** — waiting for a pooled connection now counts against the query timeout, as it does for other queries.
 - **SQLite row estimate** — a table with rowids near the 64-bit limit no longer shows a negative row count.
-- **Health check limit** — a probe that runs past its timeout keeps its place in the limit of 8, so a slow server cannot cause more than 8 probes at once.
+- **Health check limit** — a probe that runs past its timeout keeps its place in the limit of 8, so a slow server cannot cause more than 8 probes at once, and a probe that never returns no longer stops later health checks.
 - **MCP token migration** — sealing a legacy plaintext token can no longer put the old token back over a newly rotated one.
 - **Mongo shell after editing a connection** — saving new connection details restarts a shell that has exited and leaves a running shell and its screen alone; a shell that finishes starting after its tab was closed is stopped without replacing the tab's newer session.
 
