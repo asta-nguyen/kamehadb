@@ -94,6 +94,7 @@ func main() {
 		},
 		OnShutdown: func(ctx context.Context) {
 			services.CloseRequests()
+			services.CloseAI()
 			if mcpRuntime != nil {
 				mcpRuntime.Close()
 			}

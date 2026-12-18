@@ -19,6 +19,7 @@ import (
 	postgresprovider "github.com/asta-nguyen/kamehadb/dbcore/providers/postgres"
 	"github.com/asta-nguyen/kamehadb/internal/database"
 	appengines "github.com/asta-nguyen/kamehadb/internal/engines"
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 	"github.com/asta-nguyen/kamehadb/internal/maintenance"
 	"github.com/asta-nguyen/kamehadb/internal/mcp"
 	"github.com/asta-nguyen/kamehadb/internal/schema"
@@ -91,6 +92,14 @@ func (sv *Services) CloseExports()                    { sv.SQL.closeExports() }
 // GUI request ownership is shared across services and ends before adapters.
 func (sv *Services) StartRequests(ctx context.Context) { sv.SQL.requests.start(ctx) }
 func (sv *Services) CloseRequests()                    { sv.SQL.requests.close() }
+
+// CloseAI stops background AI schema index builds before the store and
+// pools close. It lives on the unbound container so the webview cannot call it.
+func (sv *Services) CloseAI() {
+	if !sv.AI.index.close(schemaIndexShutdownWait) {
+		logs.Warn("ai-indexer", "schema index build still running at shutdown")
+	}
+}
 
 // Bound returns the service list for wails Run's Bind option.
 func (sv *Services) Bound() []interface{} {

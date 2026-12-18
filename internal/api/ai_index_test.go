@@ -210,3 +210,45 @@ func TestSchemaIndexerReady(t *testing.T) {
 		t.Fatal("ready after a failed build")
 	}
 }
+
+// close cancels a running build, waits for it and refuses new builds, so
+// shutdown does not leave a build writing to a closed store.
+func TestSchemaIndexerCloseCancelsBuild(t *testing.T) {
+	x := newSchemaIndexer(nil, indexLookup{})
+	started := make(chan struct{})
+	var cancelled bool
+	x.build = func(ctx context.Context, _ *store.Store, _ engines.SQLAdapter, _, _ string, _ ai.ProviderConfig, _ bool) (int, error) {
+		close(started)
+		<-ctx.Done()
+		cancelled = true
+		return 0, ctx.Err()
+	}
+	if !x.ensure("c1", "openai", ai.ProviderConfig{}) {
+		t.Fatal("first chat did not start a build")
+	}
+	<-started
+	if !x.close(5 * time.Second) {
+		t.Fatal("close timed out with a build that honours its context")
+	}
+	if !cancelled {
+		t.Fatal("build was not cancelled")
+	}
+	if x.ensure("c2", "openai", ai.ProviderConfig{}) {
+		t.Fatal("a build started after close")
+	}
+}
+
+// close does not block shutdown on a build that ignores its context.
+func TestSchemaIndexerCloseIsBounded(t *testing.T) {
+	x := newSchemaIndexer(nil, indexLookup{})
+	release := make(chan struct{})
+	defer close(release)
+	x.build = func(context.Context, *store.Store, engines.SQLAdapter, string, string, ai.ProviderConfig, bool) (int, error) {
+		<-release
+		return 0, nil
+	}
+	x.ensure("c1", "openai", ai.ProviderConfig{})
+	if x.close(20 * time.Millisecond) {
+		t.Fatal("close reported success while the build still ran")
+	}
+}
