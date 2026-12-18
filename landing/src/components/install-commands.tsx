@@ -1,7 +1,7 @@
 'use client';
 
 import { Check, Copy } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { INSTALL_COMMANDS } from '@/lib/links';
 
 // How long the "Copied" label stays before the button reverts.
@@ -10,7 +10,8 @@ const COPIED_RESET_MS = 2000;
 type InstallTarget = keyof typeof INSTALL_COMMANDS;
 
 const TARGETS: { target: InstallTarget; label: string }[] = [
-  { target: 'unix', label: 'macOS & Linux' },
+  // install.sh has macOS builds for both chips but Linux builds for x86_64 only.
+  { target: 'unix', label: 'macOS · Linux x86_64' },
   { target: 'windows', label: 'Windows (PowerShell)' },
 ];
 
@@ -19,12 +20,16 @@ const TARGETS: { target: InstallTarget; label: string }[] = [
 // app opens without a Gatekeeper prompt, so this is shown ahead of the DMG link.
 export function InstallCommands() {
   const [copied, setCopied] = useState<InstallTarget | null>(null);
+  // One shared timer, restarted on every copy, so the label lasts a full
+  // COPIED_RESET_MS after the latest click instead of the first one.
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const copy = useCallback(async (target: InstallTarget) => {
     try {
       await navigator.clipboard.writeText(INSTALL_COMMANDS[target]);
       setCopied(target);
-      setTimeout(() => setCopied((prev) => (prev === target ? null : prev)), COPIED_RESET_MS);
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = setTimeout(() => setCopied(null), COPIED_RESET_MS);
     } catch {}
   }, []);
 
