@@ -42,7 +42,8 @@ export function InstallCommands() {
             <button
               type="button"
               onClick={() => copy(target)}
-              aria-label={`Copy the ${label} install command`}
+              // The label carries the copied state too, since it overrides the visible text.
+              aria-label={`${copied === target ? 'Copied' : 'Copy'} the ${label} install command`}
               className="flex items-center gap-1 rounded bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-400 transition-colors hover:bg-amber-500/20"
             >
               {copied === target ? <Check className="size-3" /> : <Copy className="size-3" />}
