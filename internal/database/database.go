@@ -226,6 +226,9 @@ func (d *DB) Open(ctx context.Context, cfg dbcore.Config) (dbcore.Provider, erro
 	return d.Registry.Open(ctx, cfg.Kind, cfg)
 }
 
+// Has reports whether the connection already has a managed provider.
+func (d *DB) Has(connectionID string) bool { return d.Manager.Has(connectionID) }
+
 // Invalidate retires the connection's provider entry once for all families.
 func (d *DB) Invalidate(connectionID string) { d.Manager.Invalidate(connectionID) }
 

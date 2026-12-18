@@ -477,24 +477,24 @@ func (s *ConnectionsService) CheckConnectionHealth(id string) (*engines.TestConn
 	return res, nil
 }
 
-// testConnectionByKind mirrors the sidecar's centralized dispatch: stored
-// SQL profiles reuse their pooled provider; other kinds run a fresh
-// uncached probe through the registry (dialog input has no connectionID).
+// testConnectionByKind mirrors the sidecar's centralized dispatch: a stored
+// SQL profile whose pool is already open reuses it; anything else runs a
+// fresh uncached probe through the registry. (What)
+// Why: probing through s.db.Get opened and kept a pool for every saved
+// profile on each health round, even ones the user never opened.
 func (s *ConnectionsService) testConnectionByKind(connectionID string, cp engines.ConnProfile) (*engines.TestConnectionResult, error) {
-	if connectionID != "" && engines.IsSQLKind(cp.Kind) {
+	if connectionID != "" && engines.IsSQLKind(cp.Kind) && s.db.Has(connectionID) {
 		adapter, err := s.db.Get(s.ctxOrBG(), connectionID)
 		if err != nil {
 			return nil, err
 		}
 		return adapter.TestConnection(s.ctxOrBG())
 	}
-	if connectionID == "" {
-		switch cp.Kind {
-		case engines.KindPostgres:
-			return postgresprovider.TestPostgresConnection(s.ctxOrBG(), cp)
-		case engines.KindMySQL:
-			return mysqlprovider.TestMysqlConnection(s.ctxOrBG(), cp)
-		}
+	switch cp.Kind {
+	case engines.KindPostgres:
+		return postgresprovider.TestPostgresConnection(s.ctxOrBG(), cp)
+	case engines.KindMySQL:
+		return mysqlprovider.TestMysqlConnection(s.ctxOrBG(), cp)
 	}
 	if !engines.IsSQLKind(cp.Kind) && cp.Kind != engines.KindMongoDB && cp.Kind != engines.KindRedis {
 		return &engines.TestConnectionResult{
@@ -519,6 +519,9 @@ func (s *ConnectionsService) ctxOrBG() context.Context {
 	}
 	return context.Background()
 }
+
+// healthCheckConcurrency caps the probes one health round runs at once.
+const healthCheckConcurrency = 8
 
 // healthCall is the singleflight entry bounding drivers without native
 // cancellation to one in-flight probe per connection (TS activeHealthChecks).
@@ -583,11 +586,16 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 	results := make(map[string]HealthResult, len(profiles))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// Bound concurrent probes so a long profile list doesn't open dozens of
+	// connections at once. (Why)
+	slots := make(chan struct{}, healthCheckConcurrency)
 	for _, p := range profiles {
 		p := p
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			cp, err := s.store.ProfileForConnect(p.ID)
 			var res *engines.TestConnectionResult
 			start := time.Now()
