@@ -66,6 +66,8 @@ export type AppView = 'workspace' | 'api-settings' | 'logs';
 /** A pending AI prompt queued by a schema-tree right-click action. Carries the
  * prompt text and optional tableId so the backend can scope schema context. */
 export type PendingAiPrompt = {
+  /** The connection the prompt was written for; another connection drops it. */
+  readonly connectionId: string;
   readonly prompt: string;
   readonly tableId?: string;
 };

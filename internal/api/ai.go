@@ -32,44 +32,125 @@ type AiService struct {
 	mongo  *MongoService
 	cache  *ttlCache
 	emit   terminal.EmitFunc
+	index  *schemaIndexer
 
 	chatsMu sync.Mutex
 	chats   map[string]context.CancelFunc
 }
 
 func NewAiService(st *store.Store, lookup appengines.SQLLookup, mongoSvc *MongoService, _ *SqlService, cache *ttlCache, emit terminal.EmitFunc) *AiService {
-	return &AiService{st: st, lookup: lookup, mongo: mongoSvc, cache: cache, emit: emit, chats: map[string]context.CancelFunc{}}
+	return &AiService{
+		st: st, lookup: lookup, mongo: mongoSvc, cache: cache, emit: emit,
+		index: newSchemaIndexer(st, lookup),
+		chats: map[string]context.CancelFunc{},
+	}
 }
 
 // --- settings -------------------------------------------------------------
 
-func (s *AiService) GetAISettings() (*store.AISettings, error) {
-	return s.st.GetAISettings()
+// AIProviderView is one provider's settings as the webview sees them.
+// What: the saved API key never leaves Go; HasAPIKey says whether one is saved.
+// Why: a key decrypted into the webview can be read by any script or devtools
+// session there, and the UI only needs to know that a key exists.
+// How: on save, an empty APIKey keeps the saved key for the same base URL,
+// ClearAPIKey removes it, and a non-empty APIKey replaces it.
+type AIProviderView struct {
+	Enabled     bool   `json:"enabled"`
+	Model       string `json:"model"`
+	BaseURL     string `json:"baseUrl"`
+	APIKey      string `json:"apiKey"`
+	HasAPIKey   bool   `json:"hasApiKey"`
+	ClearAPIKey bool   `json:"clearApiKey,omitempty"`
+}
+
+// AISettingsView is the AI settings shape exchanged with the webview.
+type AISettingsView struct {
+	ActiveProvider string                    `json:"activeProvider"`
+	Providers      map[string]AIProviderView `json:"providers"`
+}
+
+// GetAISettings returns the settings with every API key blanked out.
+func (s *AiService) GetAISettings() (*AISettingsView, error) {
+	settings, err := s.st.GetAISettings()
+	if err != nil {
+		return nil, err
+	}
+	view := &AISettingsView{ActiveProvider: settings.ActiveProvider, Providers: make(map[string]AIProviderView, len(settings.Providers))}
+	for name, cfg := range settings.Providers {
+		view.Providers[name] = AIProviderView{
+			Enabled:   cfg.Enabled,
+			Model:     cfg.Model,
+			BaseURL:   cfg.BaseURL,
+			HasAPIKey: cfg.APIKey != "",
+		}
+	}
+	return view, nil
+}
+
+// sameBaseURL compares two provider base URLs the way the store normalizes
+// them (trimmed, no trailing slash).
+func sameBaseURL(a, b string) bool {
+	norm := func(v string) string { return strings.TrimRight(strings.TrimSpace(v), "/") }
+	return norm(a) == norm(b)
+}
+
+// mergeAISettings resolves the webview's view against the saved settings.
+// What: blank keys keep the saved key only while the base URL is unchanged.
+// Why: a saved key must not follow the user to another endpoint, where it
+// would be sent to a server it was never meant for. Providers the input omits
+// keep their saved config.
+func mergeAISettings(saved *store.AISettings, input AISettingsView) store.AISettings {
+	merged := store.AISettings{ActiveProvider: input.ActiveProvider, Providers: make(map[string]store.AIProviderConfig, len(saved.Providers))}
+	for name, cfg := range saved.Providers {
+		merged.Providers[name] = cfg
+	}
+	for name, in := range input.Providers {
+		key := strings.TrimSpace(in.APIKey)
+		if key == "" && !in.ClearAPIKey {
+			if prev, ok := saved.Providers[name]; ok && sameBaseURL(prev.BaseURL, in.BaseURL) {
+				key = prev.APIKey
+			}
+		}
+		merged.Providers[name] = store.AIProviderConfig{Enabled: in.Enabled, Model: in.Model, BaseURL: in.BaseURL, APIKey: key}
+	}
+	return merged
 }
 
 // SaveAISettings mirrors POST /ai/settings including the active-provider
-// validation.
-func (s *AiService) SaveAISettings(input store.AISettings) error {
-	active, ok := input.Providers[input.ActiveProvider]
+// validation, run on the merged settings so a kept key counts.
+func (s *AiService) SaveAISettings(input AISettingsView) error {
+	saved, err := s.st.GetAISettings()
+	if err != nil {
+		return err
+	}
+	merged := mergeAISettings(saved, input)
+	active, ok := merged.Providers[merged.ActiveProvider]
 	if !ok || !active.Enabled {
 		return errors.New("Active provider must be enabled")
 	}
-	if msg := ai.ValidateConfig(input.ActiveProvider, ai.ProviderConfig(active)); msg != "" {
+	if msg := ai.ValidateConfig(merged.ActiveProvider, ai.ProviderConfig(active)); msg != "" {
 		return errors.New(msg)
 	}
-	return s.st.SaveAISettings(input)
+	return s.st.SaveAISettings(merged)
 }
 
 // --- models proxy ---------------------------------------------------------
 
 // ListModels proxies {baseUrl}/models with the same SSRF guard as the route.
-func (s *AiService) ListModels(baseURL, apiKey string) ([]string, error) {
+// An empty apiKey falls back to the provider's saved key, but only when
+// baseURL is the provider's saved base URL. (What / Why: the webview no
+// longer holds the saved key, and that key must only go to its own endpoint.)
+func (s *AiService) ListModels(provider, baseURL, apiKey string) ([]string, error) {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		return nil, errors.New("baseUrl is required")
 	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Hostname() == "" {
+	apiKey, err := s.modelsAPIKey(provider, baseURL, apiKey)
+	if err != nil {
+		return nil, err
+	}
+	parsed, perr := url.Parse(baseURL)
+	if perr != nil || parsed.Hostname() == "" {
 		return nil, errors.New("The provided baseUrl is not a valid URL")
 	}
 	host := parsed.Hostname()
@@ -113,6 +194,22 @@ func (s *AiService) ListModels(baseURL, apiKey string) ([]string, error) {
 		}
 	}
 	return models, nil
+}
+
+// modelsAPIKey picks the key for a models request: the typed key if any,
+// else the provider's saved key when baseURL is its saved base URL.
+func (s *AiService) modelsAPIKey(provider, baseURL, apiKey string) (string, error) {
+	if strings.TrimSpace(apiKey) != "" || provider == "" {
+		return apiKey, nil
+	}
+	settings, err := s.st.GetAISettings()
+	if err != nil {
+		return "", err
+	}
+	if cfg, ok := settings.Providers[provider]; ok && sameBaseURL(cfg.BaseURL, baseURL) {
+		return cfg.APIKey, nil
+	}
+	return "", nil
 }
 
 // blockedModelHost rejects localhost, private/link-local IPs, .local/.internal
@@ -191,8 +288,16 @@ func (s *AiService) ClearSchemaCache(connectionID, mongoDatabase string) error {
 		s.cache.delete("ai-schema:" + connectionID + ":mongo:" + mongoDatabase)
 	} else {
 		s.cache.clearSchema(connectionID)
+		s.index.invalidate(connectionID)
 	}
 	return nil
+}
+
+// invalidateConnection drops what the AI flow derived from a connection's
+// schema when the connection changes.
+func (s *AiService) invalidateConnection(connectionID string) {
+	s.cache.clearSchema(connectionID)
+	s.index.invalidate(connectionID)
 }
 
 // --- chat streaming -------------------------------------------------------
@@ -285,13 +390,18 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 		// Reads and writes share schemaCacheKey so a cached entry is always read
 		// back under the key it was written with; a table-scoped chat reads the
 		// table key, so a connection-level entry cannot shadow the selected
-		// table's context. (Why)
+		// table's context. A connection-level SQL chat is not read here: it
+		// searches the schema index first, per question, below. (Why)
 		cacheKey := schemaCacheKey(input.ConnectionID, input.TableID, input.MongoDatabase)
-		if cached := s.cache.get(cacheKey, aiSchemaCacheTime); cached != nil {
-			if input.MongoDatabase != "" {
-				mongoSchema = cached.(string)
-			} else {
-				ddl = cached.(string)
+		sqlConnectionScope := profile != nil && input.MongoDatabase == "" && input.TableID == "" &&
+			profile.Kind != engines.KindMongoDB && profile.Kind != engines.KindRedis
+		if !sqlConnectionScope {
+			if cached := s.cache.get(cacheKey, aiSchemaCacheTime); cached != nil {
+				if input.MongoDatabase != "" {
+					mongoSchema = cached.(string)
+				} else {
+					ddl = cached.(string)
+				}
 			}
 		}
 
@@ -314,6 +424,9 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 				if err != nil {
 					return "", errors.New("Schema context is unavailable due to an error")
 				}
+				// Build or refresh the schema index in the background; this chat
+				// does not wait for it.
+				s.index.ensure(input.ConnectionID, providerName, ai.ProviderConfig(config))
 				if input.TableID != "" {
 					ddl, err = ai.BuildTableSchemaContext(ctx, adapter, input.TableID)
 					if err != nil {
@@ -324,8 +437,16 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 					}
 				}
 				if ddl == "" {
-					if latestUserMsg != "" {
+					// Search hits depend on the question, so they are never
+					// cached; only the full schema is. The index is searched only
+					// once a build in this run has caught up with the schema. (Why)
+					if latestUserMsg != "" && s.index.ready(input.ConnectionID, providerName) {
 						hits, err := ai.SearchRelevantSchema(ctx, s.st, input.ConnectionID, latestUserMsg, providerName, ai.ProviderConfig(config), 5)
+						if errors.Is(err, ai.ErrIndexDimension) {
+							// This chat uses the full schema; the next one starts
+							// a build that embeds every table at the new size.
+							s.index.rebuild(input.ConnectionID)
+						}
 						if err == nil && len(hits) > 0 {
 							var parts []string
 							for _, h := range hits {
@@ -335,15 +456,20 @@ func (s *AiService) StartChat(input ChatInput) (string, error) {
 						}
 					}
 					if ddl == "" {
-						ddl, err = ai.BuildSchemaContext(ctx, adapter)
-						if err != nil {
-							return "", errors.New("Schema context is unavailable due to an error")
+						// Full-schema fallbacks always cache at connection scope, so a
+						// table-scoped chat cannot pin a full-schema entry under its
+						// table key. (Why)
+						fullKey := schemaCacheKey(input.ConnectionID, "", "")
+						if cached := s.cache.get(fullKey, aiSchemaCacheTime); cached != nil {
+							ddl = cached.(string)
+						} else {
+							ddl, err = ai.BuildSchemaContext(ctx, adapter)
+							if err != nil {
+								return "", errors.New("Schema context is unavailable due to an error")
+							}
+							s.cache.set(fullKey, ddl)
 						}
 					}
-					// Full-schema fallbacks always cache at connection scope, so a
-					// table-scoped chat cannot pin a full-schema entry under its
-					// table key. (Why)
-					s.cache.set(schemaCacheKey(input.ConnectionID, "", ""), ddl)
 				}
 				if profile.Kind == engines.KindPostgres {
 					vectorPrompt = s.resolvePostgresVectorPrompt(ctx, input.ConnectionID, profile)

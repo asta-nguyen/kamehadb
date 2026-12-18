@@ -40,6 +40,20 @@ jobs:
           tag_name: ${{ steps.release_tag.outputs.value }}
           name: KamehaDB ${{ steps.release_tag.outputs.value }}
           body: |
+            Install or update with one command (macOS and Linux x86_64):
+
+            ```sh
+            curl -fsSL https://github.com/asta-nguyen/kamehadb/releases/latest/download/install.sh | sh
+            ```
+
+            Windows (PowerShell):
+
+            ```powershell
+            irm https://github.com/asta-nguyen/kamehadb/releases/latest/download/install.ps1 | iex
+            ```
+
+            The macOS app is signed ad hoc, so the command above installs it without a Gatekeeper prompt; the DMG still needs the steps in the README's "macOS Gatekeeper" section.
+
             Linux RPM targets Fedora 40+ (`gtk3`, `webkit2gtk4.1`).
             The AppImage requires WebKit2GTK 4.1 on the host; this workflow does not bundle WebKit helper processes.
           draft: true
@@ -120,6 +134,15 @@ jobs:
         if: matrix.platform == 'macos-latest'
         run: wails build -platform ${{ matrix.wails_platform }} -ldflags "$DUCKDB_LDFLAGS"
 
+      # Ad hoc signing needs no Apple Developer account. The install script
+      # downloads the app with curl, which does not quarantine it, so
+      # Gatekeeper lets the signed app open; install.sh checks this signature.
+      - name: Sign macOS app ad hoc
+        if: matrix.platform == 'macos-latest'
+        run: |
+          codesign --force --deep --sign - build/bin/kamehadb.app
+          codesign --verify --deep --strict --verbose=2 build/bin/kamehadb.app
+
       - name: Build Wails app (Linux)
         if: matrix.platform == 'ubuntu-22.04'
         run: wails build -platform ${{ matrix.wails_platform }} -tags webkit2_41 -ldflags "$DUCKDB_LDFLAGS"
@@ -158,9 +181,12 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent kamehadb.app ../../kamehadb-${{ matrix.artifact_name }}.zip
           hdiutil create -volname KamehaDB -srcfolder kamehadb.app -ov -format UDZO ../../kamehadb-${{ matrix.artifact_name }}.dmg
 
+      # install.sh uses the icon for the launcher entry it writes.
       - name: Package Linux binary
         if: matrix.platform == 'ubuntu-22.04'
-        run: tar -czf kamehadb-${{ matrix.artifact_name }}.tar.gz -C build/bin kamehadb
+        run: |
+          cp apps/desktop/public/logo.png build/bin/kamehadb.png
+          tar -czf kamehadb-${{ matrix.artifact_name }}.tar.gz -C build/bin kamehadb kamehadb.png
 
       - name: Package Linux packages (deb/rpm)
         if: matrix.platform == 'ubuntu-22.04'
@@ -230,6 +256,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The install scripts come from the tag being released.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -239,6 +272,16 @@ jobs:
 
       - name: List downloaded artifacts
         run: find release-assets -type f | sort
+
+      # latest.json names each platform's download and its sha256; the install
+      # scripts read it from releases/latest/download.
+      - name: Write install manifest
+        env:
+          TAG: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          bash .github/scripts/write-latest-json.sh "$TAG" "$base" release-assets > latest.json
+          cat latest.json
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
@@ -254,5 +297,8 @@ jobs:
             release-assets/**/*.exe
             release-assets/**/*.msi
             release-assets/**/kamehadb-duckdb-driver-*.gz
+            latest.json
+            distribution/install.sh
+            distribution/install.ps1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

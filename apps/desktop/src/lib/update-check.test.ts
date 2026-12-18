@@ -12,12 +12,15 @@ vi.hoisted(() => {
   return mockStorage;
 });
 
+import { readFileSync } from 'node:fs';
 import {
   checkForUpdate,
+  DEFAULT_APP_VERSION,
   getCheckForUpdatesEnabled,
   getCurrentAppVersion,
   isNewerVersion,
   parseSemVer,
+  resolveAppVersion,
   setCachedReleaseInfo,
   setDismissedUpdateVersion,
   setStoredCheckForUpdates,
@@ -162,5 +165,41 @@ describe('update-check: checkForUpdate', () => {
     const version = getCurrentAppVersion();
     expect(typeof version).toBe('string');
     expect(version.length).toBeGreaterThan(0);
+  });
+});
+
+describe('update-check: app version', () => {
+  const PACKAGE_VERSION = '2.1.0';
+
+  it('takes the fallback version from the desktop package.json', () => {
+    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf-8')) as {
+      version: string;
+    };
+    expect(DEFAULT_APP_VERSION).toBe(pkg.version);
+  });
+
+  it('reports the git description when it is not behind the package version', () => {
+    expect(resolveAppVersion('v2.1.0', PACKAGE_VERSION)).toBe('v2.1.0');
+    expect(resolveAppVersion('v2.2.0', PACKAGE_VERSION)).toBe('v2.2.0');
+    expect(resolveAppVersion('v2.2.0-3-gabc1234', PACKAGE_VERSION)).toBe('v2.2.0-3-gabc1234');
+  });
+
+  it('reports the package version when it is ahead of the git description', () => {
+    expect(resolveAppVersion('v2.0.4-3-gabc1234', PACKAGE_VERSION)).toBe(PACKAGE_VERSION);
+    // Commits after a tag parse as a prerelease of it, so a dev build reports the
+    // release itself and is not offered that release as an update.
+    expect(resolveAppVersion('v2.1.0-26-g071c5ff', PACKAGE_VERSION)).toBe(PACKAGE_VERSION);
+  });
+
+  it('falls back to the package version when git cannot describe the build', () => {
+    expect(resolveAppVersion(undefined, PACKAGE_VERSION)).toBe(PACKAGE_VERSION);
+    expect(resolveAppVersion('', PACKAGE_VERSION)).toBe(PACKAGE_VERSION);
+    expect(resolveAppVersion('dev', PACKAGE_VERSION)).toBe(PACKAGE_VERSION);
+    // A clone without tags makes `git describe --tags --always` print a bare hash.
+    expect(resolveAppVersion('071c5ff', PACKAGE_VERSION)).toBe(PACKAGE_VERSION);
+  });
+
+  it('does not offer the current release as an update when git is unavailable', () => {
+    expect(isNewerVersion(PACKAGE_VERSION, resolveAppVersion('dev', PACKAGE_VERSION))).toBe(false);
   });
 });

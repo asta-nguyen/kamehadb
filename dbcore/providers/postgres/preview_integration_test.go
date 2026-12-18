@@ -54,7 +54,7 @@ func TestPostgresSeekPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.PaginationMode != engines.PaginationKeyset || first.NextCursor == "" || first.Rows[0]["id"] != int64(1) {
+	if first.PaginationMode != engines.PaginationKeyset || first.NextCursor == "" || first.Value(0, "id") != int64(1) {
 		t.Fatalf("bad first page: %+v", first)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM cursor_probe WHERE id=50`); err != nil {
@@ -65,7 +65,7 @@ func TestPostgresSeekPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Rows[0]["id"] != int64(51) {
+	if next.Value(0, "id") != int64(51) {
 		t.Fatalf("search OR/cursor skipped or repeated rows: %v", next.Rows[0])
 	}
 	input.Cursor = ""
@@ -75,7 +75,7 @@ func TestPostgresSeekPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if last.Rows[0]["id"] != int64(1000000) {
+	if last.Value(0, "id") != int64(1000000) {
 		t.Fatal("descending order failed")
 	}
 	input.Cursor = last.NextCursor
@@ -83,7 +83,7 @@ func TestPostgresSeekPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if previous.Rows[0]["id"] != int64(999950) {
+	if previous.Value(0, "id") != int64(999950) {
 		t.Fatal("descending cursor failed")
 	}
 	input.Cursor = ""
@@ -105,12 +105,12 @@ func TestPostgresSeekPreview(t *testing.T) {
 		one := int64(1)
 		request := engines.PreviewRowsInput{TableID: schema + "." + fixture.table, Limit: &one}
 		page, err := a.PreviewRows(ctx, request)
-		if err != nil || page.Rows[0]["id"] != fixture.first {
+		if err != nil || page.Value(0, "id") != fixture.first {
 			t.Fatal("typed first page", fixture.table, err)
 		}
 		request.Cursor = page.NextCursor
 		page, err = a.PreviewRows(ctx, request)
-		if err != nil || page.Rows[0]["id"] != fixture.second {
+		if err != nil || page.Value(0, "id") != fixture.second {
 			t.Fatal("typed next page", fixture.table, err)
 		}
 	}

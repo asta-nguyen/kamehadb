@@ -81,7 +81,7 @@ func TestNativeMySQLMariaDBPreview(t *testing.T) {
 							if direction == "desc" {
 								index = len(fixture.expected) - 1 - i
 							}
-							if got := fmt.Sprint(page.Rows[0]["id"]); got != fixture.expected[index] {
+							if got := fmt.Sprint(page.Value(0, "id")); got != fixture.expected[index] {
 								t.Fatalf("%s/%d: %s != %s", direction, i, got, fixture.expected[index])
 							}
 							more := i+1 < len(fixture.expected)
@@ -117,7 +117,7 @@ func TestNativeMySQLMariaDBPreview(t *testing.T) {
 			if first.RowCount < 1 || first.RowCount >= 70 || first.LimitReason != engines.LimitReasonBytes {
 				t.Fatalf("rows=%d reason=%s", first.RowCount, first.LimitReason)
 			}
-			if _, err := a.db.ExecContext(ctx, "DELETE FROM preview_wide WHERE `i``d` = ?", first.Rows[len(first.Rows)-1]["i`d"]); err != nil {
+			if _, err := a.db.ExecContext(ctx, "DELETE FROM preview_wide WHERE `i``d` = ?", first.Value(len(first.Rows)-1, "i`d")); err != nil {
 				t.Fatal(err)
 			}
 			input.Cursor = first.NextCursor
@@ -125,7 +125,7 @@ func TestNativeMySQLMariaDBPreview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if second.RowCount < 1 || fmt.Sprint(second.Rows[0]["i`d"]) != fmt.Sprint(first.RowCount+1) {
+			if second.RowCount < 1 || fmt.Sprint(second.Value(0, "i`d")) != fmt.Sprint(first.RowCount+1) {
 				t.Fatal("OR search/deleted anchor did not advance")
 			}
 			input.Cursor = ""

@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	ProtocolVersion = 2
+	// Version 3 added MethodQueryReadOnly; an older helper is refused at the
+	// handshake rather than asked for a method it would not know.
+	ProtocolVersion = 3
 	MaxMessageBytes = 16 << 20
 	MaxStderrBytes  = 16 << 10
 	StartupTimeout  = 10 * time.Second
@@ -33,6 +35,7 @@ const (
 	MethodPreview         = "preview"
 	MethodPreviewMetadata = "previewMetadata"
 	MethodQuery           = "query"
+	MethodQueryReadOnly   = "queryReadOnly"
 	MethodStats           = "stats"
 )
 

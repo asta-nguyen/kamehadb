@@ -209,6 +209,39 @@ func (a *Adapter) collect(ctx context.Context, sql string, args []any, maxRows i
 		}
 	}()
 
+	return readRows(rows, maxRows, budget)
+}
+
+// collectReadOnly is collect inside a READ ONLY transaction, so the server
+// rejects any write the keyword screening missed (setval, writing functions,
+// data-modifying CTEs). The default extended protocol also rejects statement
+// chains such as "SELECT 1; COMMIT; DELETE ...".
+func (a *Adapter) collectReadOnly(ctx context.Context, sql string, args []any, maxRows int64, budget *engines.ResultBudget) (*collected, error) {
+	tx, err := a.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), readOnlyRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	if a.timeoutMs > 0 {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", a.timeoutMs)); err != nil {
+			return nil, ErrTimeoutUnavailable
+		}
+	}
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return readRows(rows, maxRows, budget)
+}
+
+const readOnlyRollbackTimeout = 5 * time.Second
+
+func readRows(rows pgx.Rows, maxRows int64, budget *engines.ResultBudget) (*collected, error) {
 	fields := rows.FieldDescriptions()
 	if budget != nil {
 		if err := budget.SetColumns(queryColumns(fields)); err != nil {
@@ -233,11 +266,7 @@ func (a *Adapter) collect(ctx context.Context, sql string, args []any, maxRows i
 			}
 		}
 		if budget != nil {
-			row := make(map[string]any, len(fields))
-			for i, field := range fields {
-				row[field.Name] = vals[i]
-			}
-			accepted, err := budget.Add(row)
+			accepted, err := budget.Add(vals)
 			if err != nil {
 				return nil, err
 			}
@@ -247,7 +276,7 @@ func (a *Adapter) collect(ctx context.Context, sql string, args []any, maxRows i
 		}
 		out.rows = append(out.rows, vals)
 	}
-	err = rows.Err()
+	err := rows.Err()
 	if budget != nil {
 		err = budget.Error(err)
 	}
@@ -303,22 +332,6 @@ func queryColumns(fields []pgconn.FieldDescription) []engines.QueryColumn {
 		cols[i] = engines.QueryColumn{Name: f.Name, Type: pgTypeName(f.DataTypeOID)}
 	}
 	return cols
-}
-
-// rowsToMaps collapses duplicate column names to the last value, matching
-// node-pg's default object row mode.
-func rowsToMaps(c *collected) []map[string]any {
-	out := make([]map[string]any, len(c.rows))
-	for i, r := range c.rows {
-		m := make(map[string]any, len(r))
-		for j, v := range r {
-			if j < len(c.fields) {
-				m[c.fields[j].Name] = v
-			}
-		}
-		out[i] = m
-	}
-	return out
 }
 
 func (a *Adapter) TestConnection(ctx context.Context) (*engines.TestConnectionResult, error) {
@@ -455,13 +468,7 @@ func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engine
 		fk.ref_table, fk.ref_column, fk.ref_table_schema,
 		pt.typname = 'vector' as is_vector,
 		CASE WHEN pt.typname = 'vector'
-			THEN COALESCE(
-				NULLIF(
-					REGEXP_REPLACE(pg_catalog.format_type(pa.atttypid, pa.atttypmod), '^vector\(([0-9]+)\)$', '\1'),
-					'vector'
-				)::int,
-				pa.atttypmod
-			)
+			THEN pa.atttypmod
 			ELSE NULL
 		END as vector_dimensions
 	FROM information_schema.columns c
@@ -527,90 +534,6 @@ func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engine
 	return out, nil
 }
 
-func (a *Adapter) GetCompletions(ctx context.Context, schema *string) ([]engines.TableCompletions, error) {
-	s := "public"
-	if schema != nil && *schema != "" {
-		s = *schema
-	}
-	const sql = `WITH pk_cols AS (
-		SELECT ku.table_schema, ku.table_name, ku.column_name
-		FROM information_schema.table_constraints tc
-		JOIN information_schema.key_column_usage ku
-			ON tc.constraint_catalog = ku.constraint_catalog
-			AND tc.constraint_schema = ku.constraint_schema
-			AND tc.constraint_name = ku.constraint_name
-			AND tc.table_schema = ku.table_schema
-			AND tc.table_name = ku.table_name
-		WHERE tc.constraint_type = 'PRIMARY KEY'
-			AND tc.table_schema = $1
-	), fk_cols AS (
-		SELECT ku.table_schema, ku.table_name, ku.column_name,
-			ccu.table_name AS ref_table, ccu.column_name AS ref_column, ccu.table_schema AS ref_table_schema
-		FROM information_schema.table_constraints tc
-		JOIN information_schema.key_column_usage ku
-			ON tc.constraint_catalog = ku.constraint_catalog
-			AND tc.constraint_schema = ku.constraint_schema
-			AND tc.constraint_name = ku.constraint_name
-			AND tc.table_schema = ku.table_schema
-		JOIN information_schema.constraint_column_usage ccu
-			ON tc.constraint_catalog = ccu.constraint_catalog
-			AND tc.constraint_schema = ccu.constraint_schema
-			AND tc.constraint_name = ccu.constraint_name
-		WHERE tc.constraint_type = 'FOREIGN KEY'
-			AND tc.table_schema = $1
-	)
-	SELECT
-		c.table_name,
-		c.table_schema,
-		c.column_name,
-		c.data_type,
-		c.is_nullable,
-		c.column_default,
-		CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END AS primary_key,
-		fk.ref_table,
-		fk.ref_column,
-		fk.ref_table_schema
-	FROM information_schema.columns c
-	LEFT JOIN pk_cols pk
-		ON c.table_schema = pk.table_schema
-		AND c.table_name = pk.table_name
-		AND c.column_name = pk.column_name
-	LEFT JOIN fk_cols fk
-		ON c.table_schema = fk.table_schema
-		AND c.table_name = fk.table_name
-		AND c.column_name = fk.column_name
-	WHERE c.table_schema = $1
-		AND c.table_name IN (
-			SELECT table_name FROM information_schema.tables
-			WHERE table_schema = $1 AND table_type = 'BASE TABLE'
-		)
-	ORDER BY c.table_name, c.ordinal_position`
-	res, err := a.collect(ctx, sql, []any{s}, 0)
-	if err != nil {
-		return nil, err
-	}
-	tableIdx := map[string]int{}
-	var out []engines.TableCompletions
-	for _, r := range res.rows {
-		name := str(r, 0)
-		idx, ok := tableIdx[name]
-		if !ok {
-			idx = len(out)
-			tableIdx[name] = idx
-			out = append(out, engines.TableCompletions{Name: name, Schema: str(r, 1)})
-		}
-		out[idx].Columns = append(out[idx].Columns, engines.ColumnInfo{
-			Name:       str(r, 2),
-			Type:       str(r, 3),
-			Nullable:   str(r, 4) == "YES",
-			Default:    strP(r, 5),
-			PrimaryKey: boolv(r, 6),
-			ForeignKey: fkRef(r, 7, 8, 9),
-		})
-	}
-	return out, nil
-}
-
 func (a *Adapter) GetTableIndexes(ctx context.Context, tableID string) ([]engines.IndexInfo, error) {
 	schema, table := splitTableID(tableID)
 	const sql = `SELECT
@@ -626,7 +549,7 @@ func (a *Adapter) GetTableIndexes(ctx context.Context, tableID string) ([]engine
 	JOIN pg_namespace n ON n.oid = t.relnamespace
 	JOIN pg_am am ON am.oid = i.relam
 	WHERE n.nspname = $1 AND t.relname = $2
-	ORDER BY i.relname, a.attnum`
+	ORDER BY i.relname, array_position(ix.indkey::int2[], a.attnum)`
 	res, err := a.collect(ctx, sql, []any{schema, table}, 0)
 	if err != nil {
 		return nil, err
@@ -762,7 +685,7 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 		cols[i].Nullable = &tru
 	}
 	result := budget.Apply(&engines.QueryResult{
-		Columns: cols, Rows: rowsToMaps(res), RowCount: int64(len(res.rows)),
+		Columns: cols, Rows: res.rows, RowCount: int64(len(res.rows)),
 		DurationMs: durationMs,
 	})
 	return engines.FinishPreview(result, input, key, seek), nil
@@ -779,20 +702,39 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 		return nil, err
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: queryColumns(res.fields), Rows: rowsToMaps(res), RowCount: int64(len(res.rows)),
+		Columns: queryColumns(res.fields), Rows: res.rows, RowCount: int64(len(res.rows)),
+		DurationMs: float64(time.Since(start).Microseconds()) / 1000,
+	}), nil
+}
+
+// RunQueryReadOnly is RunQuery inside a READ ONLY transaction, used for
+// connections marked read-only.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	start := time.Now()
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
+	res, err := a.collectReadOnly(ctx, input.Query, input.Params, engines.MaxGuiRows, budget)
+	if err != nil {
+		return nil, err
+	}
+	return budget.Apply(&engines.QueryResult{
+		Columns: queryColumns(res.fields), Rows: res.rows, RowCount: int64(len(res.rows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000,
 	}), nil
 }
 
 // RunQueryBounded is the MCP-only read: fetch at most maxRows+1 rows, then
-// close, so a large result never materializes in memory.
+// close, so a large result never materializes in memory. It runs in a READ
+// ONLY transaction on top of the managed account's SELECT-only grants.
 func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQueryInput) (*engines.BoundedQueryResult, error) {
 	start := time.Now()
 	rowLimit := input.MaxRows
 	if rowLimit < 1 {
 		rowLimit = 1
 	}
-	res, err := a.collect(ctx, input.Query, nil, rowLimit+1)
+	res, err := a.collectReadOnly(ctx, input.Query, nil, rowLimit+1, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,10 +950,7 @@ func DetectPgVectorCapability(ctx context.Context, cp engines.ConnProfile) (*PgV
 		  n.nspname AS table_schema,
 		  c.relname AS table_name,
 		  a.attname AS column_name,
-		  COALESCE(
-		    NULLIF(REGEXP_REPLACE(pg_catalog.format_type(a.atttypid, a.atttypmod), '^vector\(([0-9]+)\)$', '\1'), 'vector')::int,
-		    a.atttypmod
-		  ) AS dimensions
+		  a.atttypmod AS dimensions
 		FROM pg_attribute a
 		JOIN pg_class c ON a.attrelid = c.oid
 		JOIN pg_namespace n ON c.relnamespace = n.oid

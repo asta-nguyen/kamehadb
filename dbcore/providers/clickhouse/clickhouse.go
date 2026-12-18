@@ -21,6 +21,10 @@ const (
 	defaultUser        = "default"
 	defaultDatabase    = "default"
 	testConnectTimeout = 5 * time.Second
+	// readOnlyLevel 2 refuses writes and DDL but still allows the query's
+	// own SETTINGS clause, which level 1 would refuse too.
+	readOnlySetting = "readonly"
+	readOnlyLevel   = 2
 )
 
 func openDB(cp engines.ConnProfile) *sql.DB {
@@ -101,10 +105,10 @@ func normalizeValue(v any) any {
 	}
 }
 
-// queryMaps scans an active query into map rows, capping at maxRows (0 for unlimited).
+// queryRows scans an active query into positional rows, capping at maxRows (0 for unlimited).
 // Pre-allocates and reuses the scan pointer buffer across iterations to prevent millions of
 // small heap allocations when reading large result sets. (How / Why / What)
-func (a *Adapter) queryMaps(ctx context.Context, query string, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, []map[string]any, bool, error) {
+func (a *Adapter) queryRows(ctx context.Context, query string, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, [][]any, bool, error) {
 	rows, err := a.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, nil, false, err
@@ -385,12 +389,12 @@ func (a *Adapter) PreviewRows(ctx context.Context, input engines.PreviewRowsInpu
 	}
 	fmt.Fprintf(&sb, " LIMIT %d OFFSET %d", limit+1, offset)
 
-	qcols, mapRows, truncated, err := a.queryMaps(ctx, sb.String(), limit, budget)
+	qcols, resultRows, truncated, err := a.queryRows(ctx, sb.String(), limit, budget)
 	if err != nil {
 		return nil, err
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated, PaginationMode: "offset",
 	}), nil
@@ -402,19 +406,31 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
-	qcols, mapRows, truncated, err := a.queryMaps(ctx, input.Query, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := a.queryRows(ctx, input.Query, engines.MaxGuiRows, budget)
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil
 }
+
+// RunQueryReadOnly is RunQuery with the per-query setting readonly=2, used
+// for connections marked read-only, so ClickHouse refuses INSERT, DDL and
+// SYSTEM queries and any attempt to lift readonly in the query's SETTINGS.
+// Level 2 rather than 1 keeps other SETTINGS clauses working, and is also
+// accepted by accounts whose profile already sets readonly=2. Temporary
+// tables and SET still work but last only for the one sessionless request.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	return a.RunQuery(ch.Context(ctx, ch.WithSettings(ch.Settings{readOnlySetting: readOnlyLevel})), input)
+}
+
+var _ engines.ReadOnlyRunner = (*Adapter)(nil)
 
 func (a *Adapter) GetDatabaseSizes(ctx context.Context, _ *string) ([]engines.DatabaseSize, error) {
 	rows, err := a.db.QueryContext(ctx,

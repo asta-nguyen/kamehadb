@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ColumnInfo, QueryColumn } from '@kamehadb/shared';
-import { buildRowUpdateQuery, getQueryResultEditabilityState } from './table-editability';
+import { buildRowUpdateQuery, formatSqlCellEditValue, getQueryResultEditabilityState } from './table-editability';
 
 const usersColumns: ColumnInfo[] = [
   { name: 'id', type: 'integer', nullable: false, default: null, primaryKey: true },
@@ -11,6 +11,20 @@ const resultColumns: QueryColumn[] = [
   { name: 'id', type: 'integer' },
   { name: 'name', type: 'text' },
 ];
+
+describe('formatSqlCellEditValue', () => {
+  it('keeps structured cell values as compact, round-trippable JSON', () => {
+    const object = { currencies: [165, null], source: 'Frankfurter\nAPI' };
+    expect(formatSqlCellEditValue(object)).toBe('{"currencies":[165,null],"source":"Frankfurter\\nAPI"}');
+    expect(JSON.parse(formatSqlCellEditValue([object, false]))).toEqual([object, false]);
+  });
+
+  it('leaves text and scalar inputs unchanged from their existing representation', () => {
+    expect(formatSqlCellEditValue('{"source":"raw JSON text"}')).toBe('{"source":"raw JSON text"}');
+    expect(formatSqlCellEditValue(false)).toBe('false');
+    expect(formatSqlCellEditValue(null)).toBe('');
+  });
+});
 
 describe('getQueryResultEditabilityState', () => {
   it('keeps cells non-editable with a read-only warning while the profile is read-only', () => {

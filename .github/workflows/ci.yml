@@ -1,10 +1,11 @@
 name: CI
 
+# beta is where work lands before main, so its PRs need the same checks. (Why)
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   pull_request:
-    branches: [main]
+    branches: [main, beta]
 
 permissions:
   contents: read
@@ -19,7 +20,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 10
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -54,8 +55,34 @@ jobs:
       - name: Build desktop
         run: pnpm --filter @kamehadb/desktop build
 
+      - name: Vet Go code
+        run: go vet ./...
+
+      - name: Lint Go code
+        run: go tool golangci-lint run ./...
+
       - name: Run Go tests
         run: go test ./...
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The Go module embeds apps/desktop/dist; an empty placeholder lets the
+      # packages load without building the frontend. (Why)
+      - name: Create frontend dist placeholder
+        run: mkdir -p apps/desktop/dist && touch apps/desktop/dist/.keep
+
+      - name: Check Go dependencies for known vulnerabilities
+        uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: go.mod
+          go-package: ./...
+          # The repository is already checked out above; the action's own
+          # checkout runs git clean, which would delete the dist placeholder.
+          repo-checkout: false
 
   build-check:
     runs-on: ubuntu-latest
@@ -66,7 +93,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 10
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

@@ -297,7 +297,10 @@ func TestWithMaintenanceRunsAfterHookBeforeReleasingReaders(t *testing.T) {
 	if err := <-maintDone; err != nil {
 		t.Fatal(err)
 	}
-	if err := <-got; err != nil {
+	// A lookup that queued behind maintenance may get ErrProviderRetired
+	// (its entry was retired with the file); either way it must not run
+	// before the after hook.
+	if err := <-got; err != nil && !errors.Is(err, dbcore.ErrProviderRetired) {
 		t.Fatal(err)
 	}
 	if !afterRan.Load() {

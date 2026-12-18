@@ -1,6 +1,6 @@
 // Package sqlite ports apps/sidecar/src/adapters/sqlite.ts on
-// modernc.org/sqlite. better-sqlite3 runs serialized, so a single
-// connection mirrors its semantics.
+// modernc.org/sqlite. better-sqlite3 runs serialized, so user SQL keeps a
+// single session connection that mirrors its semantics.
 package sqlite
 
 import (
@@ -8,7 +8,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -20,37 +23,81 @@ import (
 const (
 	sqlitePageCacheKiB = 8 * 1024
 	sqliteMmapBytes    = 0
+	// sqliteBusyTimeout lets a connection wait for another one's lock (the
+	// session committing while a metadata read holds SHARED) instead of
+	// failing at once with "database is locked".
+	sqliteBusyTimeout = 5 * time.Second
+	// sqliteReadPoolSize bounds the metadata/preview pool: enough for the
+	// sidebar, a table view and stats to run beside a long query.
+	sqliteReadPoolSize = 4
+	sqliteMemoryPath   = ":memory:"
+	// sqliteExactCountLimit bounds the rows a stats count walks before it
+	// switches to an estimate: about 10 ms warm and 20-30 ms cold per table,
+	// whether the table holds one million rows or ten.
+	sqliteExactCountLimit = 100_000
 )
 
+// Adapter keeps two handles on a file database. session is the one
+// connection that runs user SQL, so BEGIN/COMMIT, TEMP tables, ATTACH and
+// PRAGMAs carry across RunQuery calls as with better-sqlite3. db is a small
+// pool for metadata, previews and stats, so a long user query no longer
+// blocks schema browsing. An in-memory database exists once per connection,
+// so there db and session are the same single connection.
 type Adapter struct {
 	db           *sql.DB
+	session      *sql.DB
 	path         string
 	previewScope string
 }
 
-// Bound each connection's native cache and spill sort/join work to disk so
-// a large database file does not require proportionally large app RAM.
-func configureMemory(db *sql.DB) error {
-	_, err := db.Exec(fmt.Sprintf("PRAGMA mmap_size = %d; PRAGMA cache_size = -%d; PRAGMA temp_store = FILE", sqliteMmapBytes, sqlitePageCacheKiB))
-	return err
+// connectionPragmas bound each connection's native cache and spill
+// sort/join work to disk, so a large database file does not require
+// proportionally large app RAM, and set the busy timeout. They travel in the
+// DSN because the driver then runs them on every connection it opens, which
+// a one-off Exec on a pool would not.
+func connectionPragmas() string {
+	return fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=mmap_size(%d)&_pragma=cache_size(-%d)&_pragma=temp_store(FILE)",
+		sqliteBusyTimeout.Milliseconds(), sqliteMmapBytes, sqlitePageCacheKiB)
+}
+
+// isMemoryPath reports a database that exists only inside one connection.
+func isMemoryPath(path string) bool {
+	return path == sqliteMemoryPath || strings.HasPrefix(path, "file::memory:") || strings.Contains(path, "mode=memory")
+}
+
+// openHandle opens dsn with at most maxConns connections.
+func openHandle(dsn string, maxConns int) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(maxConns)
+	// Ping opens the first connection, so a bad pragma fails here rather
+	// than on the first query.
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 func New(cp engines.ConnProfile) (*Adapter, error) {
 	if cp.FilePath == "" {
 		return nil, errors.New("SQLite file path is required")
 	}
-	db, err := sql.Open("sqlite", cp.FilePath)
+	dsn := "file:" + uriPath(cp.FilePath) + "?" + connectionPragmas()
+	session, err := openHandle(dsn, 1)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-
-	if err := configureMemory(db); err != nil {
-		db.Close()
-		return nil, err
+	a := &Adapter{db: session, session: session, path: cp.FilePath, previewScope: engines.NewPreviewScope(engines.KindSQLite)}
+	if !isMemoryPath(cp.FilePath) {
+		if a.db, err = openHandle(dsn, sqliteReadPoolSize); err != nil {
+			session.Close()
+			return nil, err
+		}
 	}
-
-	return &Adapter{db: db, path: cp.FilePath, previewScope: engines.NewPreviewScope(engines.KindSQLite)}, nil
+	return a, nil
 }
 
 // NewMCP opens the file read-only for the MCP listener — the TS worker ran
@@ -60,18 +107,52 @@ func NewMCP(filePath string) (*Adapter, error) {
 	if filePath == "" {
 		return nil, errors.New("SQLite file path is required")
 	}
-	db, err := sql.Open("sqlite", "file:"+filePath+"?mode=ro")
+	db, err := openReadOnly(filePath)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	return &Adapter{db: db, session: db, path: filePath, previewScope: engines.NewPreviewScope(engines.KindSQLite)}, nil
+}
 
-	if err := configureMemory(db); err != nil {
-		db.Close()
-		return nil, err
+// readOnlyDSN opens the file with mode=ro and has the driver run
+// PRAGMA query_only on every connection it opens, so a reconnect cannot drop
+// the guard. query_only also covers temp and attached databases.
+func readOnlyDSN(path string) string {
+	return "file:" + uriPath(path) + "?mode=ro&_pragma=query_only(1)&" + connectionPragmas()
+}
+
+// uriPath turns a filesystem path into the path part of a SQLite file: URI.
+// A relative path stays relative, and a Windows drive path gets the leading
+// slash SQLite expects (file:/C:/data.db). Only the characters that would end
+// the path or start an escape are percent-encoded.
+func uriPath(path string) string {
+	return uriPathFor(runtime.GOOS, path)
+}
+
+// uriPathFor is uriPath for a given GOOS. Only Windows has drive letters, so
+// a POSIX relative name such as a:b.db stays relative.
+func uriPathFor(goos, path string) string {
+	p := filepath.ToSlash(path)
+	if goos == "windows" {
+		p = strings.ReplaceAll(p, `\`, "/")
+		// Only an absolute drive path gets the URI's leading slash. A
+		// drive-relative one (C:foo.db) stays as typed, since "/C:foo.db"
+		// names another file. (Why)
+		if len(p) >= 3 && p[1] == ':' && p[2] == '/' && isDriveLetter(p[0]) {
+			p = "/" + p
+		}
 	}
+	return strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(p)
+}
 
-	return &Adapter{db: db, path: filePath, previewScope: engines.NewPreviewScope(engines.KindSQLite)}, nil
+func isDriveLetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// openReadOnly opens a separate handle that SQLite itself keeps read-only.
+// query_only rides in the DSN, so every pooled connection carries it.
+func openReadOnly(path string) (*sql.DB, error) {
+	return openHandle(readOnlyDSN(path), sqliteReadPoolSize)
 }
 
 func esc(id string) string { return engines.QuoteIdentifier(engines.KindSQLite, id) }
@@ -122,7 +203,7 @@ func isNumericString(s string) bool {
 
 // Read declared types before scanning so empty and capped pages retain their
 // metadata, while the shared collector bounds complete normalized rows.
-func rowsToMaps(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, []map[string]any, bool, error) {
+func collectRows(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, [][]any, bool, error) {
 	names, err := rows.Columns()
 	if err != nil {
 		return nil, nil, false, err
@@ -257,8 +338,9 @@ func (a *Adapter) SearchSchema(ctx context.Context, input engines.SchemaSearchIn
 	return out, nil
 }
 
-// tableColumns fetches column info then FK info sequentially — with
-// MaxOpenConns(1) a nested query while rows are open would deadlock.
+// tableColumns fetches column info then FK info sequentially — on an
+// in-memory database the pool is one connection, so a nested query while
+// rows are open would deadlock.
 func (a *Adapter) tableColumns(ctx context.Context, table string) ([]engines.ColumnInfo, error) {
 	rows, err := a.db.QueryContext(ctx,
 		"SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?)", table)
@@ -504,15 +586,15 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, limit, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, limit, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	result := budget.Apply(&engines.QueryResult{
 		Columns:    qcols,
-		Rows:       mapRows,
-		RowCount:   int64(len(mapRows)),
+		Rows:       resultRows,
+		RowCount:   int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	})
@@ -530,34 +612,69 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	defer cancel()
 	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
 	if !returningStmt.MatchString(input.Query) {
-		res, err := a.db.ExecContext(ctx, input.Query, input.Params...)
+		res, err := a.session.ExecContext(ctx, input.Query, input.Params...)
 		if err != nil {
 			return nil, err
 		}
 		affected, _ := res.RowsAffected()
 		return &engines.QueryResult{
 			Columns:    []engines.QueryColumn{},
-			Rows:       []map[string]any{},
+			Rows:       [][]any{},
 			RowCount:   affected,
 			DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		}, nil
 	}
-	rows, err := a.db.QueryContext(ctx, input.Query, input.Params...)
+	rows, err := a.session.QueryContext(ctx, input.Query, input.Params...)
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
 		Columns:    qcols,
-		Rows:       mapRows,
-		RowCount:   int64(len(mapRows)),
+		Rows:       resultRows,
+		RowCount:   int64(len(resultRows)),
+		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
+		Truncated:  truncated,
+	}), nil
+}
+
+// RunQueryReadOnly runs the query on a separate read-only handle, used for
+// connections marked read-only, so SQLite rejects any write the keyword
+// screening missed.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	start := time.Now()
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	db, err := openReadOnly(a.path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
+	rows, err := db.QueryContext(ctx, input.Query, input.Params...)
+	if err != nil {
+		return nil, err
+	}
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if resultRows == nil {
+		resultRows = [][]any{}
+	}
+	return budget.Apply(&engines.QueryResult{
+		Columns:    qcols,
+		Rows:       resultRows,
+		RowCount:   int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil
@@ -627,10 +744,58 @@ func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQuer
 	}, nil
 }
 
+// clampEstimate converts a float estimate to int64 without overflow: a value
+// at or past 2^63, possible with rowids near the int64 limit, would wrap to a
+// negative count, so it saturates at math.MaxInt64.
+func clampEstimate(v float64) int64 {
+	if v >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	if v < 0 {
+		return 0
+	}
+	return int64(v)
+}
+
+// rowEstimate returns a table's row count without walking a large table
+// (COUNT(*) reads every page: half a second cold on a 10M-row file); the stats views
+// label it approximate. Up to sqliteExactCountLimit rows the count is exact
+// and that limit bounds the walk. Beyond it, the rowid density of the first
+// rows is scaled to the whole rowid range, which stays current; ANALYZE's
+// sqlite_stat1 figure, which can be arbitrarily stale, serves only WITHOUT
+// ROWID tables; with neither, the limit stands as a lower bound.
+func (a *Adapter) rowEstimate(ctx context.Context, table string) (int64, error) {
+	var counted int64
+	if err := a.db.QueryRowContext(ctx,
+		fmt.Sprintf("SELECT count(*) FROM (SELECT 1 FROM %s LIMIT %d)", esc(table), sqliteExactCountLimit+1)).Scan(&counted); err != nil {
+		return 0, err
+	}
+	if counted <= sqliteExactCountLimit {
+		return counted, nil
+	}
+	// edge is the rowid of row limit+1, so limit+1 rows span [low, edge].
+	// Separate subqueries keep min/max on SQLite's one-seek optimization.
+	// Float math keeps extreme rowids from overflowing the range.
+	var low, high, edge int64
+	if err := a.db.QueryRowContext(ctx,
+		fmt.Sprintf("SELECT (SELECT min(rowid) FROM %[1]s), (SELECT max(rowid) FROM %[1]s), (SELECT rowid FROM %[1]s ORDER BY rowid LIMIT 1 OFFSET %[2]d)", esc(table), sqliteExactCountLimit),
+	).Scan(&low, &high, &edge); err == nil && edge > low {
+		density := float64(sqliteExactCountLimit+1) / (float64(edge) - float64(low) + 1)
+		return clampEstimate(math.Round((float64(high) - float64(low) + 1) * density)), nil
+	}
+	// A missing sqlite_stat1 or a table it does not cover leaves the bound.
+	var analyzed sql.NullInt64
+	if err := a.db.QueryRowContext(ctx,
+		"SELECT max(CAST(stat AS INTEGER)) FROM sqlite_stat1 WHERE tbl = ?", table).Scan(&analyzed); err == nil && analyzed.Int64 > counted {
+		return analyzed.Int64, nil
+	}
+	return counted, nil
+}
+
 func (a *Adapter) GetTableStats(ctx context.Context, tableID string) (*engines.TableStats, error) {
 	stats := &engines.TableStats{TableID: tableID, Name: tableID, Schema: "main"}
-	if err := a.db.QueryRowContext(ctx,
-		fmt.Sprintf("SELECT COUNT(*) FROM %s", esc(tableID))).Scan(&stats.RowEstimate); err != nil {
+	var err error
+	if stats.RowEstimate, err = a.rowEstimate(ctx, tableID); err != nil {
 		return nil, err
 	}
 	if err := a.db.QueryRowContext(ctx,
@@ -689,8 +854,8 @@ func (a *Adapter) GetDatabaseSizes(ctx context.Context, _ *string) ([]engines.Da
 	var totalRows int64
 	counts := make([]int64, len(names))
 	for i, name := range names {
-		if err := a.db.QueryRowContext(ctx,
-			fmt.Sprintf("SELECT COUNT(*) FROM %s", esc(name))).Scan(&counts[i]); err != nil {
+		var err error
+		if counts[i], err = a.rowEstimate(ctx, name); err != nil {
 			return nil, err
 		}
 		totalRows += counts[i]
@@ -719,7 +884,11 @@ func (a *Adapter) GetActiveConnections(ctx context.Context) ([]engines.Connectio
 }
 
 func (a *Adapter) Close() error {
-	return a.db.Close()
+	err := a.db.Close()
+	if a.session != a.db {
+		err = errors.Join(err, a.session.Close())
+	}
+	return err
 }
 
 // TestSqliteConnection mirrors testSqliteConnection: open, probe, close.

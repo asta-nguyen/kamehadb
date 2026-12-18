@@ -14,6 +14,7 @@ import {
   Users,
   ChevronRight,
   RotateCcw,
+  Terminal,
 } from 'lucide-react';
 import { Spinner } from '@/components/ui/spinner';
 import { Button } from '@/components/ui/button';
@@ -23,6 +24,7 @@ import { ExplorerToolbar } from '@/components/ui/explorer-toolbar';
 import { JsonValue } from '@/components/ui/json-value';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { toastError, toastSuccess } from '@/lib/toast';
+import { openRedisQueryTab } from '@/store';
 import type { RedisValuePage, RedisStringWindow, RedisHashPair, RedisZsetMember } from '@kamehadb/shared';
 
 const typeIcons: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -213,6 +215,18 @@ export function RedisExplorer({ connectionId }: RedisExplorerProps) {
             </Button>
           }
         />
+        <div className="border-b border-border px-2 py-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start"
+            onClick={() => openRedisQueryTab(connectionId)}
+          >
+            <Terminal className="size-3.5" />
+            Open Redis Console
+          </Button>
+        </div>
         <div className="flex-1 overflow-y-auto min-h-0 p-1.5 space-y-0.5">
           {loadingKeys ? (
             <LoadingState compact />

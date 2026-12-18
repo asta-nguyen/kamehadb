@@ -40,6 +40,7 @@ export type ColumnInfo = {
   type: string;
   nullable: boolean;
   default: string | null;
+  defaultKind?: 'literal' | 'expression' | 'sql';
   primaryKey: boolean;
   foreignKey?: {
     schema?: string;
@@ -424,7 +425,12 @@ export type AIProviderConfig = {
   enabled: boolean;
   model: string;
   baseUrl?: string;
+  /** A newly typed key. The saved key is never sent to the webview. */
   apiKey?: string;
+  /** True when a key is saved for this provider (read side only). */
+  hasApiKey?: boolean;
+  /** Set on save to remove the saved key. */
+  clearApiKey?: boolean;
 };
 
 export type AISettings = {

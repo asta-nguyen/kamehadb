@@ -53,7 +53,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { buildRowDeleteQuery, buildRowUpdateQuery } from '@/lib/table-editability';
+import { buildRowDeleteQuery, buildRowUpdateQuery, formatSqlCellEditValue } from '@/lib/table-editability';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { RecordDetailTabs } from '@/components/record-detail-tabs';
 import { ResultLimitNotice } from '@/components/result-limit-notice';
@@ -261,7 +261,7 @@ function DataGrid({ connectionId, tableId }: { connectionId: string; tableId: st
       const row = result.rows[rowIndex];
       if (!row) return;
       const oldValue = row[column];
-      if (String(oldValue ?? '') === newValue) return;
+      if (formatSqlCellEditValue(oldValue) === newValue) return;
       const sql = buildRowUpdateQuery({
         tableId,
         row,
@@ -375,9 +375,8 @@ function DataGrid({ connectionId, tableId }: { connectionId: string; tableId: st
               : 'text';
           // Convert ISO timestamps to the format expected by datetime-local/date inputs
           const formatDefault = (v: unknown): string => {
-            if (v === null || v === undefined) return '';
-            const s = String(v);
-            if (isDate && s.includes('T')) {
+            const s = formatSqlCellEditValue(v);
+            if (inputType !== 'text' && s.includes('T')) {
               // "2024-01-15T10:30:00.000Z" → "2024-01-15T10:30" (datetime-local)
               // or "2024-01-15" (date)
               if (inputType === 'date') return s.slice(0, 10);

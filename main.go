@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"os"
 	"runtime/debug"
 
 	"github.com/wailsapp/wails/v2"
@@ -18,14 +19,21 @@ import (
 	"github.com/asta-nguyen/kamehadb/internal/store"
 )
 
+// appGCPercent is the GC target used unless GOGC is set.
+const appGCPercent = 50
+
 //go:embed all:apps/desktop/dist
 var assets embed.FS
 
 func main() {
-	// Restrict Go heap target to 128MB and run GC at 50% growth to quickly
-	// return unused memory pages back to the OS via MADV_DONTNEED. (How / Why / What)
-	debug.SetMemoryLimit(128 * 1024 * 1024)
-	debug.SetGCPercent(50)
+	// Run GC at 50% heap growth so memory from a closed result is reused and
+	// returned sooner. (What / Why)
+	// No hard memory limit: once open results held more than the old 128 MB
+	// limit, the GC ran back to back and re-running results took 3x longer
+	// with 10x the GC CPU. GOMEMLIMIT and GOGC still work as overrides. (Why)
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(appGCPercent)
+	}
 
 	// Log files live beside the metadata DB, like the Tauri app_data_dir/logs.
 	// Init before Open so migration-time entries (legacy profile export)
@@ -86,6 +94,7 @@ func main() {
 		},
 		OnShutdown: func(ctx context.Context) {
 			services.CloseRequests()
+			services.CloseAI()
 			if mcpRuntime != nil {
 				mcpRuntime.Close()
 			}

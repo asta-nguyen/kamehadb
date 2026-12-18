@@ -39,10 +39,17 @@ export function useDeleteConnection() {
   });
 }
 
+export type TestConnectionRequest = {
+  input: CreateConnectionProfileInput;
+  /** Saved profile being edited; the backend fills its saved secrets for empty fields. */
+  savedId?: string;
+};
+
 export function useTestConnection() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: CreateConnectionProfileInput) => api.testConnection(input),
+    mutationFn: ({ input, savedId }: TestConnectionRequest) =>
+      savedId ? api.testSavedConnection(savedId, input) : api.testConnection(input),
     onSuccess: () => qc.invalidateQueries({ queryKey: QUERY_KEYS.CONNECTIONS }),
   });
 }

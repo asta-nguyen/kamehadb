@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toastError, toastSuccess } from '@/lib/toast';
 import {
   CreateConnectionProfileSchema,
-  EditConnectionProfileSchema,
+  editConnectionProfileSchema,
+  isPasswordRequired,
   safeErrorMessage,
   type CreateConnectionProfileInput,
   type UpdateConnectionProfileInput,
@@ -20,7 +21,7 @@ import { Switch } from '@/components/ui/switch';
 
 import { useCreateConnection, useTestConnection, useUpdateConnection } from '@/hooks/use-connections';
 import { Plus } from 'lucide-react';
-import { TOAST_AUTO_HIDE_MS, AUTO_TEST_DEBOUNCE_MS } from '@/lib/constants';
+import { AUTO_TEST_DEBOUNCE_MS } from '@/lib/constants';
 import { appendFrontendLog } from '@/lib/app-logs';
 import {
   DatabaseTypeGrid,
@@ -63,6 +64,43 @@ function parseConnectionUrl(url: string): Partial<CreateConnectionProfileInput> 
   }
 }
 
+export const PASSWORD_REENTRY_MESSAGE = 'Re-enter the password when changing the host, port, username or database type';
+
+/**
+ * A saved password belongs to the server and account it was typed for, and
+ * the backend refuses to reuse it once kind, host, port or username change.
+ * The dialog asks for it before saving instead of showing that error after.
+ * File databases and MongoDB never send the password field. (What / Why)
+ */
+export function needsPasswordReentry(
+  saved: Pick<ConnectionProfile, 'hasPassword'>,
+  values: Pick<CreateConnectionProfileInput, 'kind' | 'password'>,
+  changes: UpdateConnectionProfileInput,
+): boolean {
+  const endpointMoved =
+    changes.kind !== undefined ||
+    changes.host !== undefined ||
+    changes.port !== undefined ||
+    changes.username !== undefined;
+  return (
+    endpointMoved &&
+    saved.hasPassword &&
+    !values.password &&
+    !changes.clearPassword &&
+    !isFileDatabaseKind(values.kind) &&
+    values.kind !== KIND.MONGODB
+  );
+}
+
+// Fields that change only how the connection is shown or used, not where or
+// how it connects, so editing them keeps the last test result.
+const TEST_NEUTRAL_FIELDS = new Set(['name', 'color', 'readOnly']);
+
+/** Whether editing `field` makes the last connection test result stale. */
+export function invalidatesConnectionTest(field: string | undefined): boolean {
+  return field != null && !TEST_NEUTRAL_FIELDS.has(field);
+}
+
 type ConnectionDialogProps = {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -74,14 +112,25 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   const createConnection = useCreateConnection();
   const updateConnection = useUpdateConnection();
   const testConnection = useTestConnection();
-  const resetRef = useRef(testConnection.reset);
+  const { mutateAsync: runConnectionTest, reset: resetConnectionTest } = testConnection;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rootCAInputRef = useRef<HTMLInputElement>(null);
-  resetRef.current = testConnection.reset;
+  const [passwordCleared, setPasswordCleared] = useState(false);
+  // Clearing the saved password is not a form field, so the watcher below
+  // misses it; it changes what the next test sends, so the old result goes.
+  const handlePasswordClearedChange = useCallback(
+    (cleared: boolean) => {
+      setPasswordCleared(cleared);
+      resetConnectionTest();
+    },
+    [resetConnectionTest],
+  );
 
   const form = useForm<CreateConnectionProfileInput>({
     resolver: zodResolver(
-      isEditing ? EditConnectionProfileSchema : CreateConnectionProfileSchema,
+      isEditing
+        ? editConnectionProfileSchema({ hasConnectionString: editConnection.hasConnectionString })
+        : CreateConnectionProfileSchema,
     ) as Resolver<CreateConnectionProfileInput>,
     mode: 'onChange',
     defaultValues: {
@@ -94,7 +143,6 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
       ssl: editConnection?.ssl ?? false,
       sslCaCert: editConnection?.sslCaCert ?? undefined,
       color: editConnection?.color ?? undefined,
-      connectionString: editConnection?.connectionString ?? undefined,
       filePath: editConnection?.filePath ?? undefined,
       readOnly: editConnection?.readOnly ?? true,
     },
@@ -102,6 +150,7 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
 
   // Reset form when editConnection changes (e.g. opening edit dialog for a different connection)
   useEffect(() => {
+    setPasswordCleared(false);
     if (editConnection) {
       form.reset({
         name: editConnection.name,
@@ -113,7 +162,6 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
         ssl: editConnection.ssl ?? false,
         sslCaCert: editConnection.sslCaCert ?? undefined,
         color: editConnection.color ?? undefined,
-        connectionString: editConnection.connectionString ?? undefined,
         filePath: editConnection.filePath ?? undefined,
         readOnly: editConnection.readOnly ?? true,
       });
@@ -125,19 +173,24 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   const readOnly = form.watch('readOnly') ?? true;
   const showReadOnly = isSqlKind(kind);
 
-  // Auto-hide test connection result after 5 seconds
+  // Keep feedback while the dialog is open, but don't reopen with an old result.
   useEffect(() => {
-    if (!testConnection.data) return;
-    const timer = setTimeout(() => {
-      resetRef.current();
-    }, TOAST_AUTO_HIDE_MS);
-    return () => clearTimeout(timer);
-  }, [testConnection.data]);
+    if (open === false) resetConnectionTest();
+  }, [open, resetConnectionTest]);
+
+  // A result describes the values that were tested, so a "Connected" or an
+  // error is cleared once the user edits a field that changes the connection.
+  useEffect(() => {
+    const sub = form.watch((_values, { name }) => {
+      if (invalidatesConnectionTest(name)) resetConnectionTest();
+    });
+    return () => sub.unsubscribe();
+  }, [form, resetConnectionTest]);
 
   // Auto-fill name and auto-test when SQLite file is selected
   const filePath = form.watch('filePath');
   useEffect(() => {
-    if (kind !== KIND.SQLITE || !filePath) return;
+    if (open === false || kind !== KIND.SQLITE || !filePath) return;
 
     // Auto-fill name from filename if empty
     const name = form.getValues('name');
@@ -153,17 +206,19 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
     // Auto-test connection
     const timer = setTimeout(async () => {
       try {
-        await testConnection.mutateAsync({
-          kind: KIND.SQLITE,
-          filePath,
-          name: 'test',
+        await runConnectionTest({
+          input: {
+            kind: KIND.SQLITE,
+            filePath,
+            name: 'test',
+          },
         });
       } catch {
-        // Ignore auto-test errors
+        // The mutation exposes the error to the dialog.
       }
     }, AUTO_TEST_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [filePath, kind, form, testConnection]);
+  }, [filePath, kind, form, open, runConnectionTest]);
 
   const handleUrlChange = useCallback(
     (value: string) => {
@@ -187,16 +242,16 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
 
   async function handleTest() {
     const values = form.getValues();
+    // Test what Save would keep: a cleared saved password is not used.
+    const input =
+      passwordCleared && !values.password && editConnection?.hasPassword ? { ...values, clearPassword: true } : values;
     try {
-      const result = await testConnection.mutateAsync(values);
+      const result = await runConnectionTest({ input, savedId: editConnection?.id });
       if (result.success) {
         toastSuccess('Connection successful!');
-      } else {
-        toastError(result.message || 'Connection failed');
       }
     } catch (err) {
       const message = safeErrorMessage(err, 'Connection failed');
-      toastError(message);
       void appendFrontendLog({
         level: 'error',
         scope: 'connection-dialog.test',
@@ -218,12 +273,18 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
         if (values.database !== (editConnection.database ?? '')) updateValues.database = values.database;
         if (values.username !== (editConnection.username ?? '')) updateValues.username = values.username;
         if (values.password) updateValues.password = values.password;
+        else if (passwordCleared && editConnection.hasPassword && !isPasswordRequired(values.kind))
+          updateValues.clearPassword = true;
+        if (needsPasswordReentry(editConnection, values, updateValues)) {
+          form.setError('password', { message: PASSWORD_REENTRY_MESSAGE });
+          return;
+        }
         if (values.ssl !== Boolean(editConnection.ssl)) updateValues.ssl = values.ssl;
         if (values.sslCaCert !== editConnection.sslCaCert) updateValues.sslCaCert = values.sslCaCert;
         if ((values.filePath || undefined) !== editConnection.filePath) updateValues.filePath = values.filePath;
-        if ((values.connectionString || undefined) !== editConnection.connectionString) {
-          updateValues.connectionString = values.connectionString;
-        }
+        // The saved connection string never reaches the form, so only a
+        // typed value replaces it; an empty field keeps the saved one.
+        if (values.connectionString) updateValues.connectionString = values.connectionString;
         if (values.color !== editConnection.color) updateValues.color = values.color;
         if (values.readOnly !== (editConnection.readOnly ?? true)) updateValues.readOnly = values.readOnly;
         await updateConnection.mutateAsync({
@@ -292,6 +353,10 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
               onUrlChange={handleUrlChange}
               fileInputRef={fileInputRef}
               rootCAInputRef={rootCAInputRef}
+              hasSavedPassword={editConnection?.hasPassword}
+              hasSavedConnectionString={editConnection?.hasConnectionString}
+              passwordCleared={passwordCleared}
+              onPasswordClearedChange={handlePasswordClearedChange}
               isEditing={isEditing}
             />
 
@@ -305,7 +370,8 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
                     Read-only
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    When off, SQL statements run from the GUI can modify this database. MCP stays read-only.
+                    When off, SQL statements run from the GUI, the psql terminal and restores can modify this database.
+                    MCP stays read-only.
                   </p>
                 </div>
                 <Switch
@@ -319,9 +385,8 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
             <DialogActions
               isEditing={isEditing}
               isTesting={testConnection.isPending}
-              testMessage={testConnection.data?.message}
-              testSuccess={testConnection.data?.success}
-              testServerVersion={testConnection.data?.serverVersion}
+              testResult={testConnection.data}
+              testError={testConnection.error}
               isSaving={createConnection.isPending || updateConnection.isPending}
               onCancel={() => onOpenChange?.(false)}
               onTest={handleTest}

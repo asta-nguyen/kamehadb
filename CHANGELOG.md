@@ -7,14 +7,56 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [v2.2.0] — 2026-12-18
+
+### Added
+
+- **One-command install** — `curl -fsSL https://github.com/asta-nguyen/kamehadb/releases/latest/download/install.sh | sh` installs or updates KamehaDB on macOS and Linux, and `irm …/install.ps1 | iex` on Windows. The scripts check the download's sha256 against the release's `latest.json`. The macOS app is now signed ad hoc, so the installed copy opens without a Gatekeeper prompt.
+
 ### Changed
 
+- **Read-only enforced by the database for more engines** — read-only SQL Server, Oracle, ClickHouse and DuckDB profiles now run GUI queries in a read-only (or always rolled back) session, not only behind the keyword check. On SQL Server this is a rollback, not a block: a batch that commits or rolls back its own transaction can keep its changes (the app then reports an error), and effects outside the database are not undone.
+- **Read-only covers the psql terminal and restores** — the psql terminal of a read-only Postgres profile starts with `default_transaction_read_only=on`, and restores into a read-only profile are refused. Profiles are read-only by default, so turn Read-only off in the connection settings before restoring into a database.
+- **Saved AI API keys stay in Go** — AI settings no longer send saved API keys to the UI. Leaving the key empty keeps the saved key only while the Base URL stays the same, and a **Clear saved key** link removes it.
+- **Faster SQLite and MySQL schema browsing** — SQLite metadata reads no longer wait behind a long-running query on the same file, and SQLite and MySQL table lists show estimated row counts instead of running `COUNT(*)` on every table.
+- **Lower memory pressure** — the app no longer caps the Go heap at 128 MB, which made garbage collection run almost continuously with large results open; it collects more often by default instead (`GOGC=50`, overridable).
+- **Lighter health checks** — background health checks reuse open connections, no longer leave a pool open for a connection you have not opened, and check at most 8 connections at a time.
+- **Smaller startup bundle** — the AI chat panel and release-notes renderer load on first use; the main script drops from 1,092 KB to 883 KB.
+- **Lighter query results** — SQL results cross from Go to the UI as a column list plus positional rows, and each row is encoded once while the result budget admits it. A 30,000-row Postgres query takes about 165 ms and 69 MB instead of 290 ms and 108 MB, and its payload drops from 5.8 MB to 3.5 MB.
+- **Saved connection secrets stay in Go** — connection lists no longer send decrypted connection strings to the UI; profiles only say whether a password or connection string is saved. Leaving the field empty while editing keeps the saved value, and testing an edited saved connection uses it from the store.
+- **Redis Console discovery** — the Redis key browser has an **Open Redis Console** button, and the console shows the platform's correct Run shortcut.
+- **Connection test feedback** — the connection dialog keeps results visible, suggests what to check for common failures, and lets users copy troubleshooting guidance without credentials or raw driver output.
 - **Landing page UX pass** — the hero and install section now lead with a direct "Download for free" link to the latest GitHub release (the source-build commands stay as a "build from source" panel), the AI section shows the question and the generated SQL side by side instead of a drag slider, and the demo video loads only when scrolled into view with a poster.
 
 ### Fixed
 
+- **Saved password follows a changed server** — changing a saved connection's host, port, user name or engine now asks for the password again instead of sending the saved one to the new server, and a **Clear saved password** link removes a saved password.
+- **MCP bearer token encrypted at rest** — the MCP token is sealed like other secrets; a plain token from an earlier version is encrypted on first start.
+- **MCP Postgres account password** — the managed MCP role is created with a SCRAM-SHA-256 (or MD5 before PostgreSQL 10) verifier, so the plain password no longer appears in server statement logs.
+- **MCP server timeouts** — the local MCP HTTP server closes connections that stall while sending headers or sit idle.
+- **Postgres autocomplete and AI context** — a foreign key no longer names a referenced table that the connected user cannot access.
+- **AI index on quit** — a background AI schema index build is cancelled when the app quits.
+- **Update check version** — the fallback version for the update check now comes from `package.json` instead of a stale constant.
+- **SQL JSON cell editing** — objects and arrays open as JSON text instead of `[object Object]`, and closing an unchanged JSON edit does not send an update.
+- **MCP account setup on macOS** — creating and revoking managed read-only accounts now uses in-app confirmation dialogs instead of WebView prompts that could silently cancel the operation.
 - **Landing page on phones** — the footer no longer overflows the viewport, a menu button exposes Features/Download/Changelog/Team (the home page now uses the same nav as the other pages), the 3D hero is skipped on small screens, and the schema diagram pans sideways instead of overlapping and clipping its tables.
 - **Landing page readability and accessibility** — the always-dark hero terminal is legible in light mode, amber buttons use dark text (white was 2.15:1), engine card text and footer links are larger and higher contrast, motion respects `prefers-reduced-motion`, and a skip-to-content link was added.
+- **Schema migration SQL** — MySQL string defaults are quoted again (expression defaults such as `CURRENT_TIMESTAMP` or `(uuid())` stay as expressions), a TEXT/BLOB/JSON default is written as an expression, defaults from snapshots taken before this release and from MariaDB keep their meaning, a column whose default changes only between text and expression shows as changed, a line break in a table or column name can no longer end a `--` comment early, and an Oracle `NUMBER` without precision is flagged for review instead of becoming `NUMBER(0)`.
+- **SQLite file names with a colon** — a relative path such as `a:b.db` opens the file instead of being read as a URI scheme, and a Windows drive-relative path such as `C:data.db` keeps pointing at the same file.
+- **Install script paths** — the Linux desktop entry quotes the install path, so a data directory with spaces, quotes or `$` still launches the app.
+- **mongosh install race** — opening a Mongo shell while the bundled mongosh is still installing waits for the install instead of starting a half-written copy.
+- **AI schema index** — changing the embedding endpoint (Base URL) or model dimension rebuilds the index instead of mixing vectors (also when the model returns vectors of a new size under the same name), a one-item embedding batch is retried correctly, and editing a connection while an index build starts can no longer leave the old schema marked current.
+- **Connection test** — a result is cleared when a field that changes the connection is edited or the saved password is cleared, credentials in driver errors are redacted, a test of a saved profile uses its saved host and port for fields the request leaves out, a cleared saved password is not used, and switching a saved profile to MongoDB or a file database tests the typed values without reading the saved password.
+- **Saved password and socket paths** — a case-only change to a Unix socket path now counts as a new server and asks for the password again.
+- **AI settings save errors** — a failed save (for example a changed Base URL whose saved key no longer applies) now shows the error instead of doing nothing.
+- **AI prompts from the schema tree or query history** — a prompt queued for one connection is no longer sent to another connection's chat.
+- **Read-only SQL Server timeout** — waiting for a pooled connection now counts against the query timeout, as it does for other queries.
+- **SQLite row estimate** — a table with rowids near the 64-bit limit no longer shows a negative row count.
+- **Health check limit** — a probe that runs past its timeout keeps its place in the limit of 8, so a slow server cannot cause more than 8 probes at once, and a probe that never returns no longer stops later health checks.
+- **MCP token migration** — sealing a legacy plaintext token can no longer put the old token back over a newly rotated one.
+- **Mongo shell after editing a connection** — saving new connection details restarts a shell that has exited and leaves a running shell and its screen alone; a shell that finishes starting after its tab was closed is stopped without replacing the tab's newer session.
 
 ---
 

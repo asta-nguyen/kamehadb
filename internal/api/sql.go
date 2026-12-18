@@ -278,6 +278,13 @@ func (s *SqlService) RunQuery(connectionID string, input engines.RunQueryInput) 
 		}
 		s.queriesMu.Unlock()
 	}()
+	// A read-only connection also asks the database to refuse writes where the
+	// engine supports it; the keyword screening above stays as the first gate.
+	if readOnly {
+		if runner, ok := adapter.(engines.ReadOnlyRunner); ok {
+			return runner.RunQueryReadOnly(job.ctx, input)
+		}
+	}
 	return adapter.RunQuery(job.ctx, input)
 }
 

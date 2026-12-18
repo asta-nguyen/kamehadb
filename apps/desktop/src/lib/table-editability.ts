@@ -11,6 +11,12 @@ export type QueryResultEditabilityState = TableEditabilityState & {
   readonly tableId: string | null;
 };
 
+// Match the editor's initial text when deciding whether a cell was changed.
+export function formatSqlCellEditValue(value: unknown): string {
+  if (value == null) return '';
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+
 export function getTableEditabilityState(input: {
   readonly hasPrimaryKey: boolean;
   readonly isReadOnly: boolean;

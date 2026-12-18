@@ -2,10 +2,8 @@ package sqlite
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
-	"net/url"
 	"strings"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
@@ -24,19 +22,11 @@ func (a *Adapter) ExportQueryCSV(ctx context.Context, input engines.RunQueryInpu
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	uri := url.URL{Scheme: "file", Path: a.path, RawQuery: "mode=ro"}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := openReadOnly(a.path)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if err := configureMemory(db); err != nil {
-		return nil, err
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
-		return nil, err
-	}
 	rows, err := db.QueryContext(ctx, input.Query, input.Params...)
 	if err != nil {
 		return nil, err

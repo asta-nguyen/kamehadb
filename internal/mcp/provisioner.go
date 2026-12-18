@@ -201,7 +201,17 @@ func provisionPostgres(ctx context.Context, profile *store.Profile, adminPasswor
 	}
 	created = true
 	role := engines.QuoteIdentifier(engines.KindPostgres, credential.Username)
-	passwordLit := "'" + strings.ReplaceAll(credential.Password, "'", "''") + "'"
+	// Send a SCRAM verifier, not the password, so a statement log never holds
+	// the plain password. (Why)
+	var serverVersion int
+	if err := conn.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&serverVersion); err != nil {
+		return fail()
+	}
+	verifier, err := postgresPasswordVerifier(serverVersion, credential.Username, credential.Password)
+	if err != nil {
+		return fail()
+	}
+	passwordLit := "'" + strings.ReplaceAll(verifier, "'", "''") + "'"
 	if _, err := conn.Exec(ctx, fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD %s`, role, passwordLit)); err != nil {
 		return fail()
 	}

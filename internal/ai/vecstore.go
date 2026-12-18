@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 	"github.com/asta-nguyen/kamehadb/internal/store"
 )
 
@@ -218,19 +220,132 @@ func deleteOrphanedRows(s *store.Store, connectionID string, validTableIDs map[s
 	if err != nil {
 		return
 	}
+	var orphans []string
 	for _, id := range ids {
 		if !validTableIDs[id] {
-			_ = s.DeleteEmbedding(connectionID, id)
-			_ = s.DeleteEmbeddingVector(connectionID, id)
+			orphans = append(orphans, id)
 		}
+	}
+	if err := s.DeleteEmbeddings(connectionID, orphans); err != nil {
+		logs.Warn("ai-indexer", fmt.Sprintf("prune %d orphaned rows: %v", len(orphans), err))
 	}
 }
 
+// Every stored vector belongs to an embedding space: the local hash, or one
+// provider + model at one endpoint. Vectors from different spaces must never
+// be compared, so
+// the space tag is stored after the table hash ("<hash>|<tag>"). A change of
+// space makes every row of the connection stale, and only that connection's
+// rows are re-embedded.
+
+// remoteSpaceTag names a remote space. A custom Base URL can serve another
+// model under the same name (an OpenAI-compatible gateway or local server),
+// so it is part of the space, as a short hash so no credential in the URL is
+// stored. The default endpoint keeps the plain tag.
+func remoteSpaceTag(provider, model, baseURL string) string {
+	tag := "remote:" + provider + ":" + model
+	if u := strings.TrimRight(strings.TrimSpace(baseURL), "/"); u != "" {
+		sum := sha256.Sum256([]byte(u))
+		tag += "@" + hex.EncodeToString(sum[:6])
+	}
+	return tag
+}
+
+func storedHash(tableHash, tag string) string { return tableHash + "|" + tag }
+
+func spaceOf(stored string) string {
+	_, tag, ok := strings.Cut(stored, "|")
+	if !ok {
+		return ""
+	}
+	return tag
+}
+
+// connectionSpace returns the single space all of a connection's rows share,
+// or "" when there are none or they disagree (rows from before space tags).
+func connectionSpace(s *store.Store, connectionID string) (string, error) {
+	refs, err := s.ListEmbeddingRefs(connectionID)
+	if err != nil {
+		return "", err
+	}
+	space := ""
+	for i, r := range refs {
+		tag := spaceOf(r.Hash)
+		if tag == "" || (i > 0 && tag != space) {
+			return "", nil
+		}
+		space = tag
+	}
+	return space, nil
+}
+
+// embeddingBatchSize is how many texts go in one /embeddings request. It
+// keeps a request well under provider input limits (OpenAI allows 2048
+// inputs and 300k tokens) for schema texts of a few hundred tokens each.
+const embeddingBatchSize = 64
+
+// remoteEmbedBatch embeds one batch in a single request. A server that
+// rejects array input is retried one string per request, also for a batch of
+// one, so batching never turns a working provider into a local-hash fallback.
+func remoteEmbedBatch(ctx context.Context, provider string, config ProviderConfig, texts []string, model string) ([][]float64, error) {
+	vectors, err := RemoteEmbeddings(ctx, provider, config, texts, model)
+	if err == nil || ctx.Err() != nil {
+		return vectors, err
+	}
+	logs.Debug("ai-indexer", fmt.Sprintf("%s/%s batch embedding failed (%v); retrying one text per request", provider, model, err))
+	vectors = make([][]float64, 0, len(texts))
+	for _, text := range texts {
+		vec, err := RemoteEmbedding(ctx, provider, config, text, model)
+		if err != nil {
+			return nil, err
+		}
+		vectors = append(vectors, vec)
+	}
+	return vectors, nil
+}
+
+// embedTexts embeds texts in one space. It uses the provider's remote model
+// when it has one and every call succeeds with the same dimension; otherwise
+// it uses the local hash for all texts, so a batch never mixes spaces.
+func embedTexts(ctx context.Context, provider string, config ProviderConfig, texts []string) ([][]float64, string) {
+	if model := DefaultEmbeddingModel(provider); model != "" {
+		vectors := make([][]float64, 0, len(texts))
+		var failure error
+		for start := 0; start < len(texts) && failure == nil; start += embeddingBatchSize {
+			end := min(start+embeddingBatchSize, len(texts))
+			batch, err := remoteEmbedBatch(ctx, provider, config, texts[start:end], model)
+			if err != nil {
+				failure = err
+				break
+			}
+			for _, vec := range batch {
+				if len(vectors) > 0 && len(vec) != len(vectors[0]) {
+					failure = fmt.Errorf("dimension changed from %d to %d", len(vectors[0]), len(vec))
+					break
+				}
+				vectors = append(vectors, vec)
+			}
+		}
+		if failure == nil {
+			return vectors, remoteSpaceTag(provider, model, config.BaseURL)
+		}
+		logs.Warn("ai-indexer", fmt.Sprintf("%s/%s embeddings failed: %v; indexing with the local hash embedding", provider, model, failure))
+	}
+	vectors := make([][]float64, len(texts))
+	for i, text := range texts {
+		vectors[i] = localEmbedding(text)
+	}
+	return vectors, localEmbeddingTag
+}
+
 // BuildSchemaIndex embeds changed tables for a connection; returns the count
-// of (re)embedded tables. Mirrors buildSchemaIndex including the hash-skip
-// and orphan-prune behavior.
+// of (re)embedded tables. Unchanged tables are skipped by hash, orphaned rows
+// are pruned, and all of a connection's vectors stay in one embedding space.
+// Schema metadata is read with describeSchemas (a few queries per schema on
+// adapters that support it). New and changed rows commit in one
+// transaction; orphan pruning commits in its own transaction afterwards.
 func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAdapter, connectionID, provider string, config ProviderConfig, force bool) (int, error) {
-	schemas, err := adapter.ListSchemas(ctx, nil)
+	tables, err := describeSchemas(ctx, adapter)
 	if err != nil {
 		return 0, err
 	}
@@ -239,35 +354,20 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 		enriched string
 		hash     string
 	}
-	var items []item
-	for _, schema := range schemas {
-		tables, err := adapter.ListTables(ctx, &schema.Name)
-		if err != nil {
-			return 0, err
-		}
-		for _, table := range tables {
-			columns, err := adapter.GetTableColumns(ctx, table.ID)
-			if err != nil {
-				return 0, err
-			}
-			indexes, err := adapter.GetTableIndexes(ctx, table.ID)
-			if err != nil {
-				return 0, err
-			}
-			items = append(items, item{
-				tableID:  table.ID,
-				enriched: buildEnrichedText(table, columns, indexes),
-				hash:     computeTableHash(table, columns, indexes),
-			})
-		}
+	items := make([]item, 0, len(tables))
+	for _, t := range tables {
+		items = append(items, item{
+			tableID:  t.Table.ID,
+			enriched: buildEnrichedText(t.Table, t.Columns, t.Indexes),
+			hash:     computeTableHash(t.Table, t.Columns, t.Indexes),
+		})
 	}
 	if len(items) == 0 {
 		return 0, nil
 	}
 
-	var existing map[string]string
+	existing := map[string]string{}
 	if !force {
-		existing = map[string]string{}
 		refs, err := s.ListEmbeddingRefs(connectionID)
 		if err != nil {
 			return 0, err
@@ -276,12 +376,14 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 			existing[r.TableID] = r.Hash
 		}
 	}
-
-	var toEmbed []item
-	for _, it := range items {
-		if existing == nil || existing[it.tableID] != it.hash {
-			toEmbed = append(toEmbed, it)
+	stale := func(tag string) []item {
+		var out []item
+		for _, it := range items {
+			if force || existing[it.tableID] != storedHash(it.hash, tag) {
+				out = append(out, it)
+			}
 		}
+		return out
 	}
 
 	valid := map[string]bool{}
@@ -289,50 +391,92 @@ func BuildSchemaIndex(ctx context.Context, s *store.Store, adapter engines.SQLAd
 		valid[it.tableID] = true
 	}
 
+	target := localEmbeddingTag
+	if model := DefaultEmbeddingModel(provider); model != "" {
+		target = remoteSpaceTag(provider, model, config.BaseURL)
+	}
+	toEmbed := stale(target)
 	if len(toEmbed) == 0 {
 		deleteOrphanedRows(s, connectionID, valid)
 		return 0, nil
 	}
 
-	first := CreateEmbedding(ctx, provider, config, toEmbed[0].enriched, "")
-	// Dimension-change reset, like ensureVecTable's DROP+DELETE.
-	if rows, err := s.ListEmbeddingVectors(connectionID); err == nil {
-		for _, r := range rows {
-			if len(r.Blob)/4 != len(first) {
-				_ = s.DeleteAllEmbeddingVectors()
-				_ = s.DeleteAllEmbeddings()
-				break
+	texts := make([]string, len(toEmbed))
+	for i, it := range toEmbed {
+		texts[i] = it.enriched
+	}
+	vectors, tag := embedTexts(ctx, provider, config, texts)
+	if err := ctx.Err(); err != nil {
+		// A cancelled or timed-out run is not a remote failure; keep the
+		// stored space as it is.
+		return 0, err
+	}
+	if tag == target && len(vectors) > 0 && len(toEmbed) < len(items) {
+		// The model behind the same space can change its dimension. Kept
+		// rows of another dimension would drop out of every search, so the
+		// whole connection is embedded again.
+		redo := make(map[string]bool, len(toEmbed))
+		for _, it := range toEmbed {
+			redo[it.tableID] = true
+		}
+		if dim, ok := keptDimensionMismatch(s, connectionID, redo, len(vectors[0])); ok {
+			logs.Info("ai-indexer", fmt.Sprintf("embedding dimension changed from %d to %d; re-embedding all tables of the connection", dim, len(vectors[0])))
+			toEmbed = items
+			texts = texts[:0]
+			for _, it := range toEmbed {
+				texts = append(texts, it.enriched)
+			}
+			vectors, tag = embedTexts(ctx, provider, config, texts)
+			if err := ctx.Err(); err != nil {
+				return 0, err
 			}
 		}
 	}
-
-	vectors := [][]float64{first}
-	const batchSize = 20
-	for i := 1; i < len(toEmbed); i += batchSize {
-		end := i + batchSize
-		if end > len(toEmbed) {
-			end = len(toEmbed)
+	if tag != target {
+		// Remote embedding failed: move the whole connection to the local
+		// space, including tables whose remote vectors were still current.
+		toEmbed = stale(tag)
+		texts = texts[:0]
+		for _, it := range toEmbed {
+			texts = append(texts, it.enriched)
 		}
-		for _, it := range toEmbed[i:end] {
-			vectors = append(vectors, CreateEmbedding(ctx, provider, config, it.enriched, ""))
-		}
+		vectors, _ = embedTexts(ctx, "", config, texts)
 	}
 
+	writes := make([]store.EmbeddingWrite, len(toEmbed))
 	for i, it := range toEmbed {
-		_ = s.DeleteEmbedding(connectionID, it.tableID)
-		_ = s.DeleteEmbeddingVector(connectionID, it.tableID)
-		if err := s.UpsertEmbedding(connectionID, it.tableID, it.enriched, it.hash); err != nil {
-			return 0, err
+		writes[i] = store.EmbeddingWrite{
+			TableID: it.tableID,
+			DDL:     it.enriched,
+			Hash:    storedHash(it.hash, tag),
+			Vector:  floatsToBlob(vectors[i]),
 		}
-		if err := s.UpsertEmbeddingVector(connectionID, it.tableID, floatsToBlob(vectors[i])); err != nil {
-			return 0, err
-		}
+	}
+	if err := s.ReplaceEmbeddings(connectionID, writes); err != nil {
+		return 0, err
 	}
 
 	if !force {
 		deleteOrphanedRows(s, connectionID, valid)
 	}
 	return len(toEmbed), nil
+}
+
+// keptDimensionMismatch reports the dimension of a stored vector that this
+// build keeps (a table not in redo) and that differs from dim, if any. Every
+// kept row is checked, since one row of another size is enough to break the
+// search for the whole connection.
+func keptDimensionMismatch(s *store.Store, connectionID string, redo map[string]bool, dim int) (int, bool) {
+	rows, err := s.ListEmbeddingVectors(connectionID)
+	if err != nil {
+		return 0, false
+	}
+	for _, r := range rows {
+		if n := len(blobToFloats(r.Blob)); !redo[r.TableID] && n != dim {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 // SchemaSearchHit is one ranked table.
@@ -342,9 +486,43 @@ type SchemaSearchHit struct {
 	Score   float64 `json:"score"`
 }
 
-// SearchRelevantSchema embeds the query and returns the top-K nearest tables.
+// embedQuery embeds query in the given space. It returns nil when that space
+// cannot be reached now (another provider, or the remote call failed), since
+// a vector from another space would rank tables at random.
+func embedQuery(ctx context.Context, space, provider string, config ProviderConfig, query string) []float64 {
+	if space == localEmbeddingTag {
+		return localEmbedding(query)
+	}
+	model := DefaultEmbeddingModel(provider)
+	if model == "" || space != remoteSpaceTag(provider, model, config.BaseURL) {
+		return nil
+	}
+	vec, err := RemoteEmbedding(ctx, provider, config, query, model)
+	if err != nil {
+		logs.Warn("ai-embeddings", fmt.Sprintf("%s/%s query embedding failed: %v", provider, model, err))
+		return nil
+	}
+	return vec
+}
+
+// SearchRelevantSchema embeds the query in the same space as the stored
+// vectors and returns the top-K nearest tables. It returns no hits when the
+// query cannot be embedded in that space; callers then use the full schema.
+// ErrIndexDimension means the stored vectors are not the size the provider
+// now returns, as when a model is replaced under the same name. A build of an
+// unchanged schema embeds nothing and so cannot notice; the caller rebuilds
+// the whole index. (Why)
+var ErrIndexDimension = errors.New("stored schema vectors do not match the embedding size")
+
 func SearchRelevantSchema(ctx context.Context, s *store.Store, connectionID, query, provider string, config ProviderConfig, topK int) ([]SchemaSearchHit, error) {
-	queryVec := CreateEmbedding(ctx, provider, config, query, "")
+	space, err := connectionSpace(s, connectionID)
+	if err != nil || space == "" {
+		return nil, err
+	}
+	queryVec := embedQuery(ctx, space, provider, config, query)
+	if queryVec == nil {
+		return nil, nil
+	}
 	rows, err := s.ListEmbeddingVectors(connectionID)
 	if err != nil {
 		return nil, err
@@ -355,8 +533,15 @@ func SearchRelevantSchema(ctx context.Context, s *store.Store, connectionID, que
 	}
 	hits := make([]hit, 0, len(rows))
 	for _, r := range rows {
-		d := l2Distance(queryVec, blobToFloats(r.Blob))
+		vec := blobToFloats(r.Blob)
+		if len(vec) != len(queryVec) {
+			continue
+		}
+		d := l2Distance(queryVec, vec)
 		hits = append(hits, hit{SchemaSearchHit{TableID: r.TableID, DDL: r.DDL, Score: 1 - d}, d})
+	}
+	if len(hits) == 0 && len(rows) > 0 {
+		return nil, ErrIndexDimension
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].dist < hits[j].dist })
 	if len(hits) > topK {

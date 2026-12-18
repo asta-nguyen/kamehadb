@@ -36,6 +36,10 @@ func (s *MaintenanceService) StartPostgresRestore(req maintenance.StartRestoreRe
 	if err != nil {
 		return nil, err
 	}
+	// A restore rewrites the database, so a read-only profile refuses it. (Why)
+	if profile.ReadOnly {
+		return nil, maintenance.ErrReadOnlyRestore
+	}
 	spec, err := maintenance.BuildRestoreCommand(profile, req)
 	if err != nil {
 		return nil, err

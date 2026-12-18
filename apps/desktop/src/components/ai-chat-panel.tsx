@@ -49,6 +49,7 @@ import { KIND } from '@kamehadb/shared';
 import type { PendingAiPrompt } from '@/lib/types';
 import { api } from '@/lib/api';
 import { QUERY_KEYS } from '@/lib/query-keys';
+import { AI_CHAT_PANEL_DEFAULT_WIDTH } from '@/lib/constants';
 
 /**
  * Render the pre-sanitized highlight tree without ever injecting raw HTML.
@@ -438,7 +439,7 @@ const CHAT_MODE_CONFIG = {
   },
 } as const;
 
-export function AIChatPanel({ connectionId, onClose, width = 360 }: AIChatPanelProps) {
+export function AIChatPanel({ connectionId, onClose, width = AI_CHAT_PANEL_DEFAULT_WIDTH }: AIChatPanelProps) {
   const [widthOverride, setWidthOverride] = useState<number | null>(null);
   const [isResizing, setIsResizing] = useState(false);
   const panelWidth = widthOverride ?? width;
@@ -486,7 +487,13 @@ export function AIChatPanel({ connectionId, onClose, width = 360 }: AIChatPanelP
     resendFrom,
   } = useChat({
     url: '/ai/chat',
-    forwardedProps: connectionId ? { connectionId, mongoDatabase, tableId: pendingAiPrompt?.tableId } : undefined,
+    forwardedProps: connectionId
+      ? {
+          connectionId,
+          mongoDatabase,
+          tableId: pendingAiPrompt?.connectionId === connectionId ? pendingAiPrompt.tableId : undefined,
+        }
+      : undefined,
   });
 
   // Connection reset — must run BEFORE the pending-prompt effect so that
@@ -510,6 +517,12 @@ export function AIChatPanel({ connectionId, onClose, width = 360 }: AIChatPanelP
     // sentPromptRef and cleared messages. The next render will re-enter
     // this effect with the correct connection's empty message list.
     if (prevConnectionIdRef.current !== connectionId) return;
+    // A prompt queued for another connection (the panel was switched while it
+    // loaded) is dropped rather than sent here.
+    if (pendingAiPrompt.connectionId !== connectionId) {
+      clearPendingAiPrompt();
+      return;
+    }
     sentPromptRef.current = pendingAiPrompt;
     sendMessage(pendingAiPrompt.prompt);
     clearPendingAiPrompt();

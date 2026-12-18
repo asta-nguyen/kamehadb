@@ -51,7 +51,7 @@ func TestManagedNativeDuckDBPreviewCursors(t *testing.T) {
 				if err != nil || page.RowCount != 1 || page.PaginationMode != engines.PaginationKeyset {
 					t.Fatal(page, err)
 				}
-				if got := fmt.Sprint(page.Rows[0]["id"]); got != expected {
+				if got := fmt.Sprint(page.Value(0, "id")); got != expected {
 					t.Fatal("RPC key rounded or order changed", got, expected)
 				}
 				if i < 2 && page.NextCursor == "" {

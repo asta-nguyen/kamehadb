@@ -6,13 +6,6 @@ type EmbeddingRef struct {
 	Hash    string `json:"hash"`
 }
 
-func (s *Store) UpsertEmbedding(connectionID, tableID, ddl, hash string) error {
-	_, err := s.db.Exec(
-		`INSERT OR REPLACE INTO schema_embeddings (connection_id, table_id, ddl, hash) VALUES (?, ?, ?, ?)`,
-		connectionID, tableID, ddl, hash)
-	return err
-}
-
 func (s *Store) ListEmbeddingRefs(connectionID string) ([]EmbeddingRef, error) {
 	rows, err := s.db.Query(
 		`SELECT table_id, hash FROM schema_embeddings WHERE connection_id = ?`, connectionID)
@@ -49,13 +42,6 @@ func (s *Store) ListEmbeddingTableIDs(connectionID string) ([]string, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) DeleteEmbedding(connectionID, tableID string) error {
-	_, err := s.db.Exec(
-		`DELETE FROM schema_embeddings WHERE connection_id = ? AND table_id = ?`,
-		connectionID, tableID)
-	return err
-}
-
 func (s *Store) DeleteAllEmbeddings() error {
 	_, err := s.db.Exec(`DELETE FROM schema_embeddings`)
 	return err
@@ -80,26 +66,6 @@ func (s *Store) ensureVectorTable() error {
 		embedding     BLOB NOT NULL,
 		PRIMARY KEY (connection_id, table_id)
 	)`)
-	return err
-}
-
-func (s *Store) UpsertEmbeddingVector(connectionID, tableID string, blob []byte) error {
-	if err := s.ensureVectorTable(); err != nil {
-		return err
-	}
-	_, err := s.db.Exec(
-		`INSERT OR REPLACE INTO schema_embedding_vectors (connection_id, table_id, embedding) VALUES (?, ?, ?)`,
-		connectionID, tableID, blob)
-	return err
-}
-
-func (s *Store) DeleteEmbeddingVector(connectionID, tableID string) error {
-	if err := s.ensureVectorTable(); err != nil {
-		return err
-	}
-	_, err := s.db.Exec(
-		`DELETE FROM schema_embedding_vectors WHERE connection_id = ? AND table_id = ?`,
-		connectionID, tableID)
 	return err
 }
 
@@ -143,4 +109,73 @@ func (s *Store) DeleteAllEmbeddingVectors() error {
 	}
 	_, err := s.db.Exec(`DELETE FROM schema_embedding_vectors`)
 	return err
+}
+
+// EmbeddingWrite is one table's indexed text, hash and vector.
+type EmbeddingWrite struct {
+	TableID string
+	DDL     string
+	Hash    string
+	Vector  []byte
+}
+
+// ReplaceEmbeddings writes the text and vector rows of many tables in one
+// transaction, so an index run commits once instead of four statements per
+// table, and a failure leaves the previous rows in place.
+func (s *Store) ReplaceEmbeddings(connectionID string, rows []EmbeddingWrite) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if err := s.ensureVectorTable(); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	text, err := tx.Prepare(`INSERT OR REPLACE INTO schema_embeddings (connection_id, table_id, ddl, hash) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer text.Close()
+	vec, err := tx.Prepare(`INSERT OR REPLACE INTO schema_embedding_vectors (connection_id, table_id, embedding) VALUES (?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer vec.Close()
+	for _, r := range rows {
+		if _, err := text.Exec(connectionID, r.TableID, r.DDL, r.Hash); err != nil {
+			return err
+		}
+		if _, err := vec.Exec(connectionID, r.TableID, r.Vector); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteEmbeddings removes the text and vector rows of the given tables in one
+// transaction.
+func (s *Store) DeleteEmbeddings(connectionID string, tableIDs []string) error {
+	if len(tableIDs) == 0 {
+		return nil
+	}
+	if err := s.ensureVectorTable(); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range tableIDs {
+		if _, err := tx.Exec(`DELETE FROM schema_embeddings WHERE connection_id = ? AND table_id = ?`, connectionID, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM schema_embedding_vectors WHERE connection_id = ? AND table_id = ?`, connectionID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

@@ -60,6 +60,7 @@ Evidence: `apps/desktop/src/hooks/use-schema.ts`, `apps/desktop/src/hooks/use-sc
 
 - Invalid profile data is rejected by schema validation.
 - Failed database tests return the adapter's connection failure to the dialog.
+- The connection dialog keeps test feedback inline until a new test or until the dialog closes. For common credential, network, and TLS failures it also suggests what to check. **Copy safe details** copies only app-written troubleshooting guidance, not the raw error or the connection settings.
 - PostgreSQL and MySQL one-shot helpers retain their connection-error classification and test deadlines for unsaved dialog input.
 - Invalid Root CA PEM is rejected before the SQL driver opens a connection.
 - A profile protected by an MCP managed account cannot be edited or deleted until that account is revoked.
@@ -69,7 +70,7 @@ Evidence: `apps/desktop/src/hooks/use-schema.ts`, `apps/desktop/src/hooks/use-sc
 ### Tests
 
 - `internal/api/provider_lifecycle_test.go` covers saved SQL health reuse, fresh unsaved-probe cleanup, and one-shot PostgreSQL/MySQL helper dispatch. `internal/store/credentials_test.go` covers secret migration, keychain/file key resolution, fail-closed decryption, and POSIX permissions; `internal/store/vault_test.go` covers record/field binding. `internal/store/profiles_test.go` covers listing a profile with an unreadable connection string while keeping `GetProfile` strict; `internal/store/store_test.go` covers retaining a removed-engine profile when its secret cannot be exported.
-- `apps/desktop/src/components/connection-dialog-fields.test.tsx` covers SSL-kind visibility, Root CA visibility, edit values, and PEM file loading. `internal/store/profiles_test.go` covers Root CA persistence and migration; `internal/api/api_test.go` covers profile pass-through and Root CA edits while a managed MCP account exists.
+- `apps/desktop/src/components/connection-dialog-fields.test.tsx` covers SSL-kind visibility, Root CA visibility, PEM file loading, and inline test feedback for unsuccessful probes, rejected requests, and retries. `internal/store/profiles_test.go` covers Root CA persistence and migration; `internal/api/api_test.go` covers profile pass-through and Root CA edits while a managed MCP account exists.
 - `apps/desktop/src/components/connection-dialog.test.tsx` covers the SQL-only Read-only switch defaults; `internal/api/connection-readonly_test.go` covers changing the flag while a managed MCP account exists.
 
 ### Related

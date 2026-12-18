@@ -195,6 +195,18 @@ func dispatch(ctx context.Context, adapter engines.SQLAdapter, request Request) 
 			return nil, err
 		}
 		return adapter.RunQuery(ctx, params)
+	case MethodQueryReadOnly:
+		var params engines.RunQueryInput
+		if err := Decode(request.Params, &params); err != nil {
+			return nil, err
+		}
+		// Never fall back to RunQuery: the caller asked the database to
+		// enforce read-only, so a helper that cannot do that must refuse.
+		runner, ok := adapter.(engines.ReadOnlyRunner)
+		if !ok {
+			return nil, errors.New("DuckDB driver lacks read-only query capability; no SQL was executed")
+		}
+		return runner.RunQueryReadOnly(ctx, params)
 	default:
 		return nil, fmt.Errorf("DuckDB driver method %q is not supported", request.Method)
 	}

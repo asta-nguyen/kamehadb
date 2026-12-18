@@ -153,7 +153,9 @@ export function resolveDialect(kind: DbKind): string {
   return DIALECT_BY_KIND[kind] ?? DEFAULT_DIALECT;
 }
 
-// Connection profile (without secret)
+// Connection profile (without secrets). The backend never sends a saved
+// password or connection string to the webview; the has* flags only say
+// whether one is saved, so an edit can leave the field empty to keep it.
 export type ConnectionProfile = {
   id: string;
   name: string;
@@ -167,7 +169,10 @@ export type ConnectionProfile = {
   sslCaCert?: string;
   filePath?: string;
   color?: string;
-  connectionString?: string;
+  /** True when a password is saved for this profile. */
+  hasPassword: boolean;
+  /** True when a readable connection string is saved for this profile. */
+  hasConnectionString: boolean;
   /** GUI SQL write policy; true blocks writes and inline cell edits. */
   readOnly: boolean;
   /** Explicit opt-in flag for the read-only MCP server. Never set by ordinary create/edit payloads. */
@@ -236,44 +241,65 @@ export const CreateConnectionProfileSchema = BaseCreateSchema.refine(
 );
 export type CreateConnectionProfileInput = z.infer<typeof CreateConnectionProfileSchema>;
 
-export const EditConnectionProfileSchema = BaseCreateSchema.refine(
-  (data) => {
-    if (data.kind === KIND.MONGODB && !data.connectionString) {
-      return false;
-    }
-    if (isUsernameRequired(data.kind) && (!data.username || !data.username.trim())) {
-      return false;
-    }
-    if ((data.kind === KIND.SQLITE || data.kind === KIND.DUCKDB) && !data.filePath) {
-      return false;
-    }
-    return true;
-  },
-  (data) => {
-    if (data.kind === KIND.MONGODB && !data.connectionString) {
-      return {
-        message: 'Connection string is required for MongoDB connections',
-        path: ['connectionString'],
-      };
-    }
-    if (isUsernameRequired(data.kind) && (!data.username || !data.username.trim())) {
-      return {
-        message: `Username is required for ${data.kind} connections`,
-        path: ['username'],
-      };
-    }
-    if ((data.kind === KIND.SQLITE || data.kind === KIND.DUCKDB) && !data.filePath) {
-      return {
-        message: 'Database file path is required for SQLite/DuckDB connections',
-        path: ['filePath'],
-      };
-    }
-    return { message: 'Invalid connection', path: [] };
-  },
-);
+/** What the profile being edited already has saved. */
+export type SavedConnectionSecrets = { hasConnectionString?: boolean };
+
+/**
+ * Edit validation. A saved connection string is never sent back to the form,
+ * so an empty field means "keep the saved one" and only fails when nothing is
+ * saved.
+ */
+export function editConnectionProfileSchema(saved: SavedConnectionSecrets = {}) {
+  const missingConnectionString = (data: { kind: DbKind; connectionString?: string }) =>
+    data.kind === KIND.MONGODB && !data.connectionString && !saved.hasConnectionString;
+  return BaseCreateSchema.refine(
+    (data) => {
+      if (missingConnectionString(data)) {
+        return false;
+      }
+      if (isUsernameRequired(data.kind) && (!data.username || !data.username.trim())) {
+        return false;
+      }
+      if ((data.kind === KIND.SQLITE || data.kind === KIND.DUCKDB) && !data.filePath) {
+        return false;
+      }
+      return true;
+    },
+    (data) => {
+      if (missingConnectionString(data)) {
+        return {
+          message: 'Connection string is required for MongoDB connections',
+          path: ['connectionString'],
+        };
+      }
+      if (isUsernameRequired(data.kind) && (!data.username || !data.username.trim())) {
+        return {
+          message: `Username is required for ${data.kind} connections`,
+          path: ['username'],
+        };
+      }
+      if ((data.kind === KIND.SQLITE || data.kind === KIND.DUCKDB) && !data.filePath) {
+        return {
+          message: 'Database file path is required for SQLite/DuckDB connections',
+          path: ['filePath'],
+        };
+      }
+      return { message: 'Invalid connection', path: [] };
+    },
+  );
+}
+
+/** Edit validation for a profile with nothing saved. */
+export const EditConnectionProfileSchema = editConnectionProfileSchema();
 export type EditConnectionProfileInput = z.infer<typeof EditConnectionProfileSchema>;
 
-export const UpdateConnectionProfileSchema = BaseCreateSchema.partial();
+/**
+ * Saved secrets never reach the edit form, so an omitted password keeps the
+ * saved one; clearPassword is the explicit way to remove it.
+ */
+export const UpdateConnectionProfileSchema = BaseCreateSchema.partial().extend({
+  clearPassword: z.boolean().optional(),
+});
 export type UpdateConnectionProfileInput = z.infer<typeof UpdateConnectionProfileSchema>;
 
 export const FileDatabaseBackupRequestSchema = z.object({

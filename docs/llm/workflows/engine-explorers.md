@@ -125,7 +125,7 @@ The recorded FFF test-file search for Mongo shell route/session identifiers in t
 
 1. The Redis view loads key pages through the dedicated hook, advancing with First/Next and the returned continuation; `done` marks true exhaustion — an empty non-terminal batch is not the end.
 2. Selecting a key loads value pages with TTL and type; a re-read TYPE invalidates continuations when a key is deleted or changes type.
-3. A command view sends a non-empty command string to the bound service.
+3. **Open Redis Console** in the key explorer opens a command tab for the same connection. Run or the shortcut shown in the tab (`Cmd+Enter` on macOS, `Ctrl+Enter` elsewhere) sends a non-empty command to the bound service.
 
 ### State changes
 
@@ -158,7 +158,9 @@ The recorded FFF test-file search for Mongo shell route/session identifiers in t
 ### Sources
 
 - apps/desktop/src/components/redis-explorer.tsx
+- apps/desktop/src/components/redis-query.tsx
 - apps/desktop/src/components/redis-view.tsx
+- apps/desktop/src/lib/code-editor.tsx
 - apps/desktop/src/hooks/use-redis.ts
 - apps/desktop/src/lib/preview-cache.ts
 - internal/api/redis.go

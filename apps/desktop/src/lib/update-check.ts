@@ -31,7 +31,9 @@ export type SemVer = {
   prerelease?: string;
 };
 
-export const DEFAULT_APP_VERSION = '2.0.3';
+// Injected by vite.config.ts from apps/desktop/package.json rather than written
+// here, so the fallback version cannot fall behind the release being built.
+export const DEFAULT_APP_VERSION = __APP_PACKAGE_VERSION__;
 
 // Parse a semantic version string (e.g. "v2.0.1", "2.0.3", "v2.0.1-7-g5707e50") into
 // numeric major, minor, patch and optional prerelease identifier. (How / Why / What)
@@ -74,18 +76,20 @@ export function isNewerVersion(remoteStr: string, currentStr: string): boolean {
   return false;
 }
 
-// Resolve the active app version, picking the higher of git tag or package version so
-// working tree dev builds never mistakenly report an older release as new. (How / Why / What)
-export function getCurrentAppVersion(): string {
-  if (typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ && __APP_VERSION__ !== 'dev') {
-    const gitVer = parseSemVer(__APP_VERSION__);
-    const pkgVer = parseSemVer(DEFAULT_APP_VERSION);
-    if (gitVer && pkgVer && isNewerVersion(DEFAULT_APP_VERSION, __APP_VERSION__)) {
-      return DEFAULT_APP_VERSION;
-    }
-    return __APP_VERSION__;
+// Resolve the app version from the git description and the package version, picking
+// the higher so working tree dev builds never mistakenly report an older release as new.
+// A git description that is not a version (no git, or a bare commit hash from a clone
+// without tags) falls back to the package version. (How / Why / What)
+export function resolveAppVersion(gitVersion: string | undefined, packageVersion: string): string {
+  if (!gitVersion || !parseSemVer(gitVersion)) return packageVersion;
+  if (parseSemVer(packageVersion) && isNewerVersion(packageVersion, gitVersion)) {
+    return packageVersion;
   }
-  return DEFAULT_APP_VERSION;
+  return gitVersion;
+}
+
+export function getCurrentAppVersion(): string {
+  return resolveAppVersion(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined, DEFAULT_APP_VERSION);
 }
 
 export function getCheckForUpdatesEnabled(): boolean {

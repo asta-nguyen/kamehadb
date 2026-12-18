@@ -91,7 +91,7 @@ func (s *SchemaService) capture(connectionID string, adapter engines.SQLAdapter,
 		for i, c := range cols {
 			ts.Columns[i] = schema.ColumnSnapshot{
 				Name: c.Name, Type: c.Type, Nullable: c.Nullable,
-				Default: c.Default, PrimaryKey: c.PrimaryKey,
+				Default: c.Default, DefaultKind: c.DefaultKind, PrimaryKey: c.PrimaryKey,
 			}
 		}
 		for i, ix := range idxs {

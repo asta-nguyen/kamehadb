@@ -1,4 +1,5 @@
 import { runGUIRequest } from './gui-request';
+import { fromWireResult, type QueryResultWire } from './query-result';
 import { EventsOn, BrowserOpenURL } from '../../wailsjs/runtime/runtime';
 import {
   CheckAllHealth,
@@ -9,6 +10,7 @@ import {
   ListConnections,
   SetConnectionMCPEnabled,
   TestConnection,
+  TestSavedConnection,
   UpdateConnection,
   BackupFileDatabase,
   RestoreFileDatabase,
@@ -131,6 +133,11 @@ export const api = {
   testConnection: (input: import('@kamehadb/shared').CreateConnectionProfileInput) =>
     TestConnection(input as store.ProfileInput) as Promise<import('@kamehadb/shared').TestConnectionResult>,
 
+  // Tests edited dialog values for a saved profile: Go fills the saved
+  // password or connection string when the field is left empty.
+  testSavedConnection: (id: string, input: import('@kamehadb/shared').CreateConnectionProfileInput) =>
+    TestSavedConnection(id, input as store.ProfileInput) as Promise<import('@kamehadb/shared').TestConnectionResult>,
+
   checkConnectionHealth: (id: string) =>
     CheckConnectionHealth(id) as Promise<import('@kamehadb/shared').TestConnectionResult>,
 
@@ -145,8 +152,10 @@ export const api = {
 
   // Bound calls have no AbortSignal — the third arg is accepted for
   // call-site compatibility and ignored.
-  fetchAvailableModels: (baseUrl: string, apiKey?: string, _signal?: AbortSignal) =>
-    ListModels(baseUrl, apiKey ?? '').then((models) => ({ models })),
+  // An empty apiKey lets Go use the provider's saved key, but only for the
+  // provider's saved base URL. (Why: the webview never holds the saved key.)
+  fetchAvailableModels: (provider: string, baseUrl: string, apiKey?: string, _signal?: AbortSignal) =>
+    ListModels(provider, baseUrl, apiKey ?? '').then((models) => ({ models })),
 
   saveAISettings: (input: import('@kamehadb/shared').AISettings) => SaveAISettings(input as never),
 
@@ -254,10 +263,10 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<import('@kamehadb/shared').QueryResult> =>
     runGUIRequest(
-      (requestId) =>
-        PreviewRows(connectionId, { ...input, requestId } as engines.PreviewRowsInput) as Promise<
-          import('@kamehadb/shared').QueryResult
-        >,
+      async (requestId) =>
+        fromWireResult(
+          (await PreviewRows(connectionId, { ...input, requestId } as engines.PreviewRowsInput)) as QueryResultWire,
+        ),
       signal,
       input.requestId,
     ),
@@ -269,10 +278,10 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<import('@kamehadb/shared').QueryResult> =>
     runGUIRequest(
-      (requestId) =>
-        RunQuery(connectionId, { query, params, requestId } as engines.RunQueryInput) as Promise<
-          import('@kamehadb/shared').QueryResult
-        >,
+      async (requestId) =>
+        fromWireResult(
+          (await RunQuery(connectionId, { query, params, requestId } as engines.RunQueryInput)) as QueryResultWire,
+        ),
       signal,
     ),
 

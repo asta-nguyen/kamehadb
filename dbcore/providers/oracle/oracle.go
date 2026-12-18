@@ -96,10 +96,10 @@ func normalizeValue(v any) any {
 	}
 }
 
-// rowsToMaps scans an active sql.Rows cursor into map rows, capping at maxRows (0 for unlimited).
+// collectRows scans an active sql.Rows cursor into positional rows, capping at maxRows (0 for unlimited).
 // Pre-allocates and reuses the scan pointer buffer across iterations to prevent millions of
 // small heap allocations when reading large result sets. (How / Why / What)
-func rowsToMaps(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, []map[string]any, bool, error) {
+func collectRows(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, [][]any, bool, error) {
 	names, err := rows.Columns()
 	if err != nil {
 		return nil, nil, false, err
@@ -436,39 +436,70 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, limit, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, limit, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	result := budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	})
 	return engines.FinishPreview(result, input, key, seek), nil
 }
 
+// queryer is the QueryContext method shared by *sql.DB and *sql.Tx, so the
+// plain and read-only GUI paths collect results through one code path.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	return a.runQuery(ctx, input, a.db)
+}
+
+// RunQueryReadOnly runs the query in a transaction opened with SET
+// TRANSACTION READ ONLY and then rolled back, used for connections marked
+// read-only, so Oracle refuses DML (ORA-01456), EXPLAIN PLAN's PLAN_TABLE
+// insert included. go-ora rejects TxOptions.ReadOnly, so the statement is
+// sent as the transaction's first. DDL commits implicitly and so is not
+// refused, nor is a function with an autonomous transaction; those still
+// rely on the keyword screening (which rejects PL/SQL blocks) and the grants.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "SET TRANSACTION READ ONLY"); err != nil {
+		return nil, err
+	}
+	return a.runQuery(ctx, input, tx)
+}
+
+var _ engines.ReadOnlyRunner = (*Adapter)(nil)
+
+func (a *Adapter) runQuery(ctx context.Context, input engines.RunQueryInput, q queryer) (*engines.QueryResult, error) {
 	start := time.Now()
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
-	rows, err := a.db.QueryContext(ctx, input.Query, input.Params...)
+	rows, err := q.QueryContext(ctx, input.Query, input.Params...)
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil

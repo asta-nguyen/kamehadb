@@ -88,14 +88,14 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if err := s.migrate(); err != nil {
-		db.Close()
+		s.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	// The database file only exists after the first write, so tighten its mode
 	// after migration has created it. (Why)
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(path, 0o600); err != nil {
-			db.Close()
+			s.Close()
 			return nil, err
 		}
 	}
@@ -117,7 +117,10 @@ func restrictMetadataPerms(dir string) {
 	_ = os.Chmod(clean, 0o700)
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	forgetMCPKey(s.path)
+	return s.db.Close()
+}
 
 // newID produces a 21-char URL-safe id (nanoid-equivalent entropy).
 func newID() string {

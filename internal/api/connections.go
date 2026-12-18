@@ -19,6 +19,7 @@ import (
 	postgresprovider "github.com/asta-nguyen/kamehadb/dbcore/providers/postgres"
 	"github.com/asta-nguyen/kamehadb/internal/database"
 	appengines "github.com/asta-nguyen/kamehadb/internal/engines"
+	"github.com/asta-nguyen/kamehadb/internal/logs"
 	"github.com/asta-nguyen/kamehadb/internal/maintenance"
 	"github.com/asta-nguyen/kamehadb/internal/mcp"
 	"github.com/asta-nguyen/kamehadb/internal/schema"
@@ -26,10 +27,12 @@ import (
 	"github.com/asta-nguyen/kamehadb/internal/terminal"
 )
 
+// connTestTimeout is CONNECTION_TEST_TIMEOUT_MS from the sidecar constants;
+// a variable so tests can shorten it.
+var connTestTimeout = 5 * time.Second
+
 const (
-	// CONNECTION_TEST_TIMEOUT_MS / CONNECTION_HEALTH_INTERVAL_MS from the
-	// sidecar constants.
-	connTestTimeout    = 5 * time.Second
+	// CONNECTION_HEALTH_INTERVAL_MS from the sidecar constants.
 	connHealthInterval = 60 * time.Second
 
 	// HealthEvent carries the id→result map the SSE stream used to push.
@@ -37,6 +40,9 @@ const (
 )
 
 var errConnectionNotFound = errors.New("Connection not found")
+
+// defaultHost is where providers connect when a profile has no host.
+const defaultHost = "localhost"
 
 // HealthResult is the per-connection probe payload.
 type HealthResult struct {
@@ -54,6 +60,14 @@ type ConnectionsService struct {
 	// onCacheClear mirrors clearConnectionCache — wired to SqlService's
 	// cache in main.go.
 	onCacheClear func(connectionID string)
+	// onRetired runs once the cached adapter is retired: it is out of the
+	// cache, so every later Get builds one from the saved profile, though the
+	// old pool may still be closing. The AI index is invalidated here as well
+	// as in onCacheClear, because a build that starts between the two would
+	// read the old adapter and still be marked current. Waiting for the old
+	// pool to close is not needed for that and would hold the save on slow
+	// queries. (Why)
+	onRetired func(connectionID string)
 
 	inflightMu sync.Mutex
 	inflight   map[string]*healthCall
@@ -89,6 +103,14 @@ func (sv *Services) CloseExports()                    { sv.SQL.closeExports() }
 func (sv *Services) StartRequests(ctx context.Context) { sv.SQL.requests.start(ctx) }
 func (sv *Services) CloseRequests()                    { sv.SQL.requests.close() }
 
+// CloseAI stops background AI schema index builds before the store and
+// pools close. It lives on the unbound container so the webview cannot call it.
+func (sv *Services) CloseAI() {
+	if !sv.AI.index.close(schemaIndexShutdownWait) {
+		logs.Warn("ai-indexer", "schema index build still running at shutdown")
+	}
+}
+
 // Bound returns the service list for wails Run's Bind option.
 func (sv *Services) Bound() []interface{} {
 	return []interface{}{
@@ -120,10 +142,12 @@ func NewServices(s *store.Store, db *database.DB, emit terminal.EmitFunc, mcpRun
 	sv.Connections.onCacheClear = func(connectionID string) {
 		sv.SQL.requests.cancelConnection(connectionID)
 		sv.SQL.clearConnectionCache(connectionID)
+		sv.AI.invalidateConnection(connectionID)
 		if mcpRuntime != nil {
 			mcpRuntime.Manager.Invalidate(connectionID)
 		}
 	}
+	sv.Connections.onRetired = sv.AI.invalidateConnection
 	sv.Watcher = schema.NewWatcherManager(s)
 	sv.Schemas = NewSchemaService(s, db, sv.Watcher)
 	sv.Health = NewHealthLoop(sv.Connections)
@@ -197,6 +221,13 @@ func (s *ConnectionsService) UpdateConnection(id string, in store.ProfileInput) 
 	if in.Kind != nil && !appengines.IsValidKind(*in.Kind) {
 		return nil, fmt.Errorf("Invalid database kind: %s", *in.Kind)
 	}
+	clearPassword := in.Password == nil && in.ClearPassword != nil && *in.ClearPassword
+	if clearPassword && engines.IsPasswordRequired(orStr(in.Kind, existing.Kind)) {
+		return nil, fmt.Errorf("Password is required for %s connections", orStr(in.Kind, existing.Kind))
+	}
+	if existing.HasPassword && in.Password == nil && !clearPassword && endpointChanged(in, existing) {
+		return nil, errPasswordReentry
+	}
 	account, err := s.store.GetMCPManagedAccount(id)
 	if err != nil {
 		return nil, err
@@ -212,6 +243,7 @@ func (s *ConnectionsService) UpdateConnection(id string, in store.ProfileInput) 
 			(in.Database != nil && !ptrEq(in.Database, existing.Database)) ||
 			(in.Username != nil && !ptrEq(in.Username, existing.Username)) ||
 			(in.Password != nil && *in.Password != oldPassword) ||
+			clearPassword ||
 			(in.SSL != nil && *in.SSL != existing.SSL) ||
 			(in.FilePath != nil && !ptrEq(in.FilePath, existing.FilePath)) ||
 			(in.ConnectionString != nil && !ptrEq(in.ConnectionString, existing.ConnectionString))
@@ -257,6 +289,9 @@ func (s *ConnectionsService) invalidateConnection(id string) {
 		s.onCacheClear(id)
 	}
 	s.db.Invalidate(id)
+	if s.onRetired != nil {
+		s.onRetired(id)
+	}
 	s.inflightMu.Lock()
 	delete(s.inflight, id)
 	s.inflightMu.Unlock()
@@ -294,6 +329,10 @@ func (s *ConnectionsService) RestoreFileDatabase(id, inputPath string) (*mainten
 	}
 	if profile == nil {
 		return nil, errConnectionNotFound
+	}
+	// A restore replaces the database file, so a read-only profile refuses it. (Why)
+	if profile.ReadOnly {
+		return nil, maintenance.ErrReadOnlyRestore
 	}
 	var res *maintenance.MaintenanceResult
 	// The file may have changed on disk even on error — the after hook drops
@@ -354,9 +393,140 @@ func (s *ConnectionsService) TestConnection(in store.ProfileInput) (*engines.Tes
 	}
 	res, err := s.testConnectionByKind("", connProfileFromInput(in))
 	if err != nil {
-		return &engines.TestConnectionResult{Success: false, Message: err.Error()}, nil
+		return &engines.TestConnectionResult{Success: false, Message: mcp.RedactCredentials(err.Error())}, nil
+	}
+	if res != nil && !res.Success {
+		// Driver messages can echo a DSN or URI; the saved password is filled
+		// in here in Go and must not reach the webview through the error.
+		res.Message = mcp.RedactCredentials(res.Message)
 	}
 	return res, nil
+}
+
+// errPasswordReentry refuses to send a saved password to a different server.
+var errPasswordReentry = errors.New("Re-enter the password when changing the host, port, username or database type")
+
+// endpointChanged reports whether an edit points the profile at another
+// server or account. A saved password belongs to the endpoint it was typed
+// for, so reusing it after such a change could send it to a host the user
+// never trusted with it. (What / Why)
+//
+// Omitted fields keep their saved value. An empty host means localhost and an
+// empty port means the kind's default, matching how providers connect and how
+// the dialog fills those fields, so an unchanged form is not seen as a move. (How)
+func endpointChanged(in store.ProfileInput, saved *store.Profile) bool {
+	kind := orStr(in.Kind, saved.Kind)
+	if !usesProfilePassword(kind) {
+		return false
+	}
+	if kind != saved.Kind {
+		return true
+	}
+	if in.Host != nil && normalizedHost(strOf(in.Host)) != normalizedHost(strOf(saved.Host)) {
+		return true
+	}
+	if in.Port != nil && normalizedPort(kind, in.Port) != normalizedPort(kind, saved.Port) {
+		return true
+	}
+	return in.Username != nil && strings.TrimSpace(*in.Username) != strings.TrimSpace(strOf(saved.Username))
+}
+
+// withSavedFields fills the endpoint fields that in omits from the saved
+// profile, the way an update keeps them, so a test with a saved password
+// probes the saved server and not a default such as localhost:5432. (Why)
+func withSavedFields(in store.ProfileInput, saved *store.Profile) store.ProfileInput {
+	if in.Kind == nil {
+		in.Kind = &saved.Kind
+	}
+	if in.Host == nil {
+		in.Host = saved.Host
+	}
+	if in.Port == nil {
+		in.Port = saved.Port
+	}
+	if in.Database == nil {
+		in.Database = saved.Database
+	}
+	if in.Username == nil {
+		in.Username = saved.Username
+	}
+	if in.SSL == nil {
+		in.SSL = &saved.SSL
+	}
+	if in.SSLCACert == nil {
+		in.SSLCACert = saved.SSLCACert
+	}
+	if in.FilePath == nil {
+		in.FilePath = saved.FilePath
+	}
+	return in
+}
+
+// usesProfilePassword reports whether kind sends the profile password field
+// anywhere. File databases and MongoDB (which keeps its credentials in the
+// connection string) never do, so a test of those kinds needs no saved
+// password and must not fail because the vault cannot be read.
+func usesProfilePassword(kind string) bool {
+	return !engines.IsFileDatabaseKind(kind) && kind != engines.KindMongoDB
+}
+
+func normalizedHost(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return defaultHost
+	}
+	// Unix socket paths are case-sensitive; only host names fold case.
+	if strings.HasPrefix(host, "/") {
+		return host
+	}
+	return strings.ToLower(host)
+}
+
+func normalizedPort(kind string, port *int64) int64 {
+	if port == nil || *port == 0 {
+		return int64(engines.DefaultPorts[kind])
+	}
+	return *port
+}
+
+func orStr(v *string, fallback string) string {
+	if v == nil {
+		return fallback
+	}
+	return *v
+}
+
+// TestSavedConnection probes edited dialog values for a saved profile. The
+// webview never receives saved secrets, so an empty password or connection
+// string means "use the saved one", decrypted here in Go, matching the edit
+// dialog, which keeps a saved secret when its field is left empty. (Why)
+//
+// Each saved secret is decrypted only when its field is empty, so a locked or
+// reset vault still lets the user test newly typed credentials. (How)
+func (s *ConnectionsService) TestSavedConnection(id string, in store.ProfileInput) (*engines.TestConnectionResult, error) {
+	saved, err := s.store.GetProfileLenient(id)
+	if err != nil {
+		return nil, err
+	}
+	if saved == nil {
+		return nil, errConnectionNotFound
+	}
+	in = withSavedFields(in, saved)
+	clearing := in.ClearPassword != nil && *in.ClearPassword
+	if strOf(in.Password) == "" && saved.HasPassword && !clearing && usesProfilePassword(orStr(in.Kind, saved.Kind)) {
+		if endpointChanged(in, saved) {
+			return &engines.TestConnectionResult{Success: false, Message: errPasswordReentry.Error()}, nil
+		}
+		password, err := s.store.GetProfilePassword(id)
+		if err != nil {
+			return nil, err
+		}
+		in.Password = &password
+	}
+	if strOf(in.ConnectionString) == "" && saved.ConnectionString != nil {
+		in.ConnectionString = saved.ConnectionString
+	}
+	return s.TestConnection(in)
 }
 
 // CheckConnectionHealth is the single-shot probe behind the refresh button.
@@ -379,11 +549,13 @@ func (s *ConnectionsService) CheckConnectionHealth(id string) (*engines.TestConn
 	return res, nil
 }
 
-// testConnectionByKind mirrors the sidecar's centralized dispatch: stored
-// SQL profiles reuse their pooled provider; other kinds run a fresh
-// uncached probe through the registry (dialog input has no connectionID).
+// testConnectionByKind mirrors the sidecar's centralized dispatch: a stored
+// SQL profile whose pool is already open reuses it; anything else runs a
+// fresh uncached probe through the registry. (What)
+// Why: probing through s.db.Get opened and kept a pool for every saved
+// profile on each health round, even ones the user never opened.
 func (s *ConnectionsService) testConnectionByKind(connectionID string, cp engines.ConnProfile) (*engines.TestConnectionResult, error) {
-	if connectionID != "" && engines.IsSQLKind(cp.Kind) {
+	if connectionID != "" && engines.IsSQLKind(cp.Kind) && s.db.Has(connectionID) {
 		adapter, err := s.db.Get(s.ctxOrBG(), connectionID)
 		if err != nil {
 			return nil, err
@@ -422,6 +594,9 @@ func (s *ConnectionsService) ctxOrBG() context.Context {
 	return context.Background()
 }
 
+// healthCheckConcurrency caps the probes one health round runs at once.
+const healthCheckConcurrency = 8
+
 // healthCall is the singleflight entry bounding drivers without native
 // cancellation to one in-flight probe per connection (TS activeHealthChecks).
 type healthCall struct {
@@ -429,7 +604,7 @@ type healthCall struct {
 	result *engines.TestConnectionResult
 }
 
-func (s *ConnectionsService) activeHealthCheck(id string, cp engines.ConnProfile) *engines.TestConnectionResult {
+func (s *ConnectionsService) activeHealthCheck(id string, cp engines.ConnProfile, slots chan struct{}) *engines.TestConnectionResult {
 	s.inflightMu.Lock()
 	if c, ok := s.inflight[id]; ok {
 		s.inflightMu.Unlock()
@@ -439,6 +614,12 @@ func (s *ConnectionsService) activeHealthCheck(id string, cp engines.ConnProfile
 	c := &healthCall{done: make(chan struct{})}
 	s.inflight[id] = c
 	s.inflightMu.Unlock()
+	// Only a new probe takes a slot; a later round joins it above instead of
+	// queueing another one for the same connection.
+	if slots != nil {
+		slots <- struct{}{}
+		defer func() { <-slots }()
+	}
 
 	var res *engines.TestConnectionResult
 	var err error
@@ -485,6 +666,12 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 	results := make(map[string]HealthResult, len(profiles))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// Bound the probes this round starts so a long profile list doesn't open
+	// dozens of connections at once. A probe holds its slot until it returns,
+	// so slow probes count toward the limit, but callers wait at most
+	// connTestTimeout: a probe that never returns cannot stall the round.
+	// (Why)
+	slots := make(chan struct{}, healthCheckConcurrency)
 	for _, p := range profiles {
 		p := p
 		wg.Add(1)
@@ -496,7 +683,7 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 			if err != nil {
 				res = &engines.TestConnectionResult{Success: false, Message: err.Error()}
 			} else {
-				res = s.timedCheck(p.ID, cp)
+				res = s.timedCheck(p.ID, cp, slots)
 			}
 			latency := float64(time.Since(start).Microseconds()) / 1000
 			mu.Lock()
@@ -513,10 +700,13 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 }
 
 // timedCheck mirrors withTimeout: caller gets a timeout result while the
-// underlying probe stays in the inflight map for the next round.
-func (s *ConnectionsService) timedCheck(id string, cp engines.ConnProfile) *engines.TestConnectionResult {
+// underlying probe stays in the inflight map for the next round. A probe that
+// is still waiting for one of slots when the caller gives up also stays there.
+func (s *ConnectionsService) timedCheck(id string, cp engines.ConnProfile, slots chan struct{}) *engines.TestConnectionResult {
 	resCh := make(chan *engines.TestConnectionResult, 1)
-	go func() { resCh <- s.activeHealthCheck(id, cp) }()
+	go func() {
+		resCh <- s.activeHealthCheck(id, cp, slots)
+	}()
 	select {
 	case r := <-resCh:
 		return r

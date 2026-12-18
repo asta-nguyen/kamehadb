@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useState } from 'react';
 import { safeErrorMessage } from '@kamehadb/shared';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -20,7 +20,27 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
   const { data: connections, isLoading, isError } = useConnections();
   const profile = connections?.find((c) => c.id === connectionId);
   const hasProfile = Boolean(profile);
-  const connectionString = profile?.connectionString ?? '';
+  // Only the saved-flag reaches the webview; Go starts the shell by profile ID.
+  const hasConnectionString = Boolean(profile?.hasConnectionString);
+  // A saved edit changes updatedAt. A live shell and its terminal are left
+  // alone; a shell that has exited starts again with the new details.
+  const profileRevision = profile?.updatedAt;
+  const [restartKey, setRestartKey] = useState(0);
+  const seenRevisionRef = useRef(profileRevision);
+  useEffect(() => {
+    if (seenRevisionRef.current === profileRevision) return;
+    const first = seenRevisionRef.current === undefined;
+    seenRevisionRef.current = profileRevision;
+    if (first) return;
+    let cancelled = false;
+    const sid = sessionIdRef.current;
+    (sid ? api.pingMongoShell(sid).catch(() => false) : Promise.resolve(false)).then((alive) => {
+      if (!cancelled && !alive) setRestartKey((k) => k + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [profileRevision]);
 
   // Forward keystrokes to the running shell session.
   const handleData = useCallback((data: string) => {
@@ -66,7 +86,7 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
       };
     }
 
-    if (!connectionString) {
+    if (!hasConnectionString) {
       const term = new Terminal({
         cursorBlink: false,
         fontSize: 13,
@@ -135,19 +155,17 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
         // Spawn a fresh mongosh process if no viable session exists.
         if (!sessionId) {
           const result = await api.startMongoShell(connectionId, term.cols, term.rows);
+          // If this effect was torn down while the shell started, stop the
+          // PTY so it doesn't leak, and leave the tab's session alone: a
+          // newer run may already have stored its own.
+          if (abort.signal.aborted) {
+            api.stopMongoShell(result.sessionId).catch(() => {});
+            return;
+          }
           sessionId = result.sessionId;
-          sessionIdRef.current = sessionId;
           updateTabShellSessionId(tab.id, sessionId);
-        } else {
-          sessionIdRef.current = sessionId;
         }
-
-        // If the component unmounted while we were waiting for the shell to
-        // start, stop the PTY we just created so it doesn't leak.
-        if (abort.signal.aborted) {
-          api.stopMongoShell(sessionId).catch(() => {});
-          return;
-        }
+        sessionIdRef.current = sessionId;
 
         // Warn if no PTY output arrives within 15 seconds.
         const outputTimeout = setTimeout(() => {
@@ -196,7 +214,7 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
       resizeObserver.disconnect();
       term.dispose();
     };
-  }, [isLoading, isError, hasProfile, connectionString, connectionId, tab.id, handleData, handleResize]);
+  }, [isLoading, isError, hasProfile, hasConnectionString, restartKey, connectionId, tab.id, handleData, handleResize]);
 
   return (
     <div className="h-full w-full overflow-hidden bg-black">

@@ -5,6 +5,7 @@ package sqlserver
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -130,10 +131,10 @@ func normalizeValue(v any) any {
 	}
 }
 
-// rowsToMaps scans an active sql.Rows cursor into map rows, capping at maxRows (0 for unlimited).
+// collectRows scans an active sql.Rows cursor into positional rows, capping at maxRows (0 for unlimited).
 // Pre-allocates and reuses the scan pointer buffer across iterations to prevent millions of
 // small heap allocations when reading large result sets. (How / Why / What)
-func rowsToMaps(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, []map[string]any, bool, error) {
+func collectRows(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, [][]any, bool, error) {
 	names, err := rows.Columns()
 	if err != nil {
 		return nil, nil, false, err
@@ -447,38 +448,88 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, limit, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, limit, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	result := budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	})
 	return engines.FinishPreview(result, input, key, seek), nil
 }
 
+var errReadOnlyTransactionEnded = errors.New("the query ended the read-only transaction with COMMIT or ROLLBACK, so changes made after it may have been kept")
+
+// queryer is the QueryContext method shared by *sql.DB and *sql.Tx, so the
+// plain and read-only GUI paths collect results through one code path.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	return a.runQuery(ctx, input, a.db)
+}
+
+// RunQueryReadOnly runs the query inside a transaction that is always rolled
+// back, used for connections marked read-only. SQL Server has no read-only
+// transaction, so this undoes writes the keyword screening missed rather than
+// refusing them. It does not cover what a rollback cannot undo: statements
+// that are not allowed in a transaction (BACKUP, CREATE DATABASE and the
+// like), effects outside the database (xp_cmdshell, sp_send_dbmail), identity
+// and sequence values, or a batch that ends the transaction itself with
+// COMMIT or ROLLBACK and writes after it. That last case cannot be prevented
+// (dynamic SQL can commit any nesting depth), so @@TRANCOUNT is checked after
+// the batch and an ended transaction is reported instead of a silent success.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	// The query timeout starts before BeginTx, so waiting for a pooled
+	// connection counts against it as it does for RunQuery.
+	ctx, cancel := a.queryCtx(ctx)
+	defer cancel()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := a.runQuery(ctx, input, tx)
+	if err != nil {
+		return nil, err
+	}
+	// go-mssqldb refuses the probe itself once the server has ended the
+	// transaction, so a failed probe means the same as a zero count.
+	var open int
+	if err := tx.QueryRowContext(ctx, "SELECT @@TRANCOUNT").Scan(&open); err != nil || open == 0 {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, errReadOnlyTransactionEnded
+	}
+	return result, nil
+}
+
+var _ engines.ReadOnlyRunner = (*Adapter)(nil)
+
+func (a *Adapter) runQuery(ctx context.Context, input engines.RunQueryInput, q queryer) (*engines.QueryResult, error) {
 	ctx2, cancel := a.queryCtx(ctx)
 	defer cancel()
 	start := time.Now()
 	budget := engines.NewResultBudget(ctx, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
-	rows, err := a.db.QueryContext(ctx2, input.Query, input.Params...)
+	rows, err := q.QueryContext(ctx2, input.Query, input.Params...)
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil

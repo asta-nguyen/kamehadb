@@ -112,11 +112,11 @@ func TestManagedNativeDuckDB(t *testing.T) {
 		t.Fatal(page, err)
 	}
 	query, err := a.RunQuery(ctx, engines.RunQueryInput{Query: "SELECT * FROM users ORDER BY id"})
-	if err != nil || query.Rows[2]["id"] != "9007199254740993" {
+	if err != nil || query.Value(2, "id") != "9007199254740993" {
 		t.Fatal(query, err)
 	}
 	settings, err := a.RunQuery(ctx, engines.RunQueryInput{Query: "SELECT current_setting('threads') AS threads,current_setting('memory_limit') AS memory,current_setting('temp_directory') AS spill"})
-	if err != nil || settings.Rows[0]["threads"] != json.Number("2") || !strings.Contains(settings.Rows[0]["memory"].(string), "64.0 MiB") || settings.Rows[0]["spill"] != a.spillDir {
+	if err != nil || settings.Value(0, "threads") != json.Number("2") || !strings.Contains(settings.Value(0, "memory").(string), "64.0 MiB") || settings.Value(0, "spill") != a.spillDir {
 		t.Fatal(settings, err)
 	}
 	short, stop := context.WithTimeout(ctx, testQueryCancel)

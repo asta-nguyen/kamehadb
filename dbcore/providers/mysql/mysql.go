@@ -160,10 +160,10 @@ func (a *Adapter) queryRows(ctx context.Context, query string, args ...any) (*sq
 	return a.db.QueryContext(ctx, query, args...)
 }
 
-// rowsToMaps scans an active sql.Rows cursor into map rows, capping at maxRows (0 for unlimited).
+// collectRows scans an active sql.Rows cursor into positional rows, capping at maxRows (0 for unlimited).
 // Pre-allocates and reuses the scan pointer buffer across iterations to prevent millions of
 // small heap allocations when reading large result sets. (How / Why / What)
-func rowsToMaps(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, []map[string]any, bool, error) {
+func collectRows(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, [][]any, bool, error) {
 	cols, err := rows.ColumnTypes()
 	if err != nil {
 		return nil, nil, false, err
@@ -273,6 +273,19 @@ func (a *Adapter) ListTables(ctx context.Context, schema *string) ([]engines.Tab
 	return out, rows.Err()
 }
 
+// defaultKind says how to read COLUMN_DEFAULT. MySQL reports a literal
+// default unquoted (pending, not 'pending') and marks an expression default
+// DEFAULT_GENERATED in EXTRA; MariaDB already reports SQL.
+func defaultKind(isMariaDB bool, extra string) string {
+	if isMariaDB {
+		return engines.DefaultSQL
+	}
+	if strings.Contains(strings.ToUpper(extra), "DEFAULT_GENERATED") {
+		return engines.DefaultExpression
+	}
+	return engines.DefaultLiteral
+}
+
 func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engines.ColumnInfo, error) {
 	schema, table := splitTableID(a.database, tableID)
 	rows, err := a.queryRows(ctx,
@@ -281,6 +294,7 @@ func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engine
 		  c.COLUMN_TYPE AS type,
 		  c.IS_NULLABLE AS nullable,
 		  c.COLUMN_DEFAULT AS `+"`default`"+`,
+		  c.EXTRA AS extra,
 		  IF(c.COLUMN_KEY = 'PRI', TRUE, FALSE) AS primary_key,
 		  ku.REFERENCED_TABLE_NAME AS ref_table,
 		  ku.REFERENCED_COLUMN_NAME AS ref_column
@@ -299,15 +313,16 @@ func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engine
 	for rows.Next() {
 		var c engines.ColumnInfo
 		var nullable string
-		var def sql.NullString
+		var def, extra sql.NullString
 		var refTable, refCol sql.NullString
-		if err := rows.Scan(&c.Name, &c.Type, &nullable, &def, &c.PrimaryKey, &refTable, &refCol); err != nil {
+		if err := rows.Scan(&c.Name, &c.Type, &nullable, &def, &extra, &c.PrimaryKey, &refTable, &refCol); err != nil {
 			return nil, err
 		}
 		c.Nullable = nullable == "YES"
 		if def.Valid {
 			s := def.String
 			c.Default = &s
+			c.DefaultKind = defaultKind(a.isMariaDB, extra.String)
 		}
 		if refTable.Valid {
 			c.ForeignKey = &engines.ColumnForeignKey{Table: refTable.String, Column: refCol.String}
@@ -505,13 +520,13 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, limit, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, limit, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	result := budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	})
@@ -528,16 +543,56 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
+		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
+		Truncated:  truncated,
+	}), nil
+}
+
+// beginReadOnly starts START TRANSACTION READ ONLY, so the server rejects
+// writes to non-temporary tables that the keyword screening missed. The
+// driver keeps multi-statement strings disabled, so a statement chain cannot
+// end the transaction first.
+func (a *Adapter) beginReadOnly(ctx context.Context) (*sql.Tx, error) {
+	return a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+}
+
+// RunQueryReadOnly is RunQuery inside a READ ONLY transaction, used for
+// connections marked read-only.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	start := time.Now()
+	parent := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tx, err := a.beginReadOnly(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
+	rows, err := tx.QueryContext(ctx, input.Query, input.Params...)
+	if err != nil {
+		return nil, err
+	}
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if resultRows == nil {
+		resultRows = [][]any{}
+	}
+	return budget.Apply(&engines.QueryResult{
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil
@@ -545,7 +600,8 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 
 // RunQueryBounded is the MCP-only bounded read: stops after maxRows+1 rows so
 // a large result is never buffered whole. Go drivers honour ctx cancel, so
-// the pooled conn is released rather than destroyed.
+// the pooled conn is released rather than destroyed. It runs in a READ ONLY
+// transaction on top of the managed account's SELECT-only grants.
 func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQueryInput) (*engines.BoundedQueryResult, error) {
 	start := time.Now()
 	rowLimit := input.MaxRows
@@ -555,7 +611,12 @@ func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQuer
 	if timeoutWeakenRe.MatchString(input.Query) {
 		return nil, errors.New("SET_VAR(max_execution_time=...) hints are not allowed in MCP queries")
 	}
-	rows, err := a.queryRows(ctx, input.Query)
+	tx, err := a.beginReadOnly(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, input.Query)
 	if err != nil {
 		return nil, err
 	}
@@ -687,11 +748,31 @@ func (a *Adapter) SearchSchema(ctx context.Context, input engines.SchemaSearchIn
 	return out, rows.Err()
 }
 
+// GetTableStats reads the row estimate and sizes from information_schema
+// instead of COUNT(*), which scans the whole table; the UI labels the count
+// as approximate. MySQL 8 serves these columns from a cache that can be up to
+// information_schema_stats_expiry (a day by default) old, so a freshly
+// loaded table would show its old size: this one-table read asks InnoDB
+// directly on a pinned connection and restores the default afterwards.
+// MariaDB, and MySQL before 8.0, have no such cache; a failed SET only
+// leaves the cached figures, so it is not an error.
 func (a *Adapter) GetTableStats(ctx context.Context, tableID string) (*engines.TableStats, error) {
 	schema, table := splitTableID(a.database, tableID)
-	rows, err := a.db.QueryContext(ctx,
+	conn, err := a.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if !a.isMariaDB {
+		if _, err := conn.ExecContext(ctx, "SET SESSION information_schema_stats_expiry = 0"); err == nil {
+			defer func() {
+				_, _ = conn.ExecContext(context.WithoutCancel(ctx), "SET SESSION information_schema_stats_expiry = DEFAULT")
+			}()
+		}
+	}
+	rows, err := conn.QueryContext(ctx,
 		`SELECT
-		  (SELECT COUNT(*) FROM `+a.esc(schema)+`.`+a.esc(table)+`) AS row_count,
+		  COALESCE(t.table_rows, 0) AS row_estimate,
 		  COALESCE(t.data_length + t.index_length, 0) AS total_bytes,
 		  COALESCE(t.data_length, 0) AS data_bytes,
 		  COALESCE(t.index_length, 0) AS index_bytes

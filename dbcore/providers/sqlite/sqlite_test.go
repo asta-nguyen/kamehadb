@@ -78,7 +78,7 @@ func TestQueryAndPreview(t *testing.T) {
 	ctx := context.Background()
 
 	res, err := a.RunQuery(ctx, engines.RunQueryInput{Query: "SELECT name FROM users WHERE id = ?", Params: []any{int64(1)}})
-	if err != nil || res.RowCount != 1 || res.Rows[0]["name"] != "x" {
+	if err != nil || res.RowCount != 1 || res.Value(0, "name") != "x" {
 		t.Fatalf("runQuery: %+v %v", res, err)
 	}
 	// Exec path: rowCount reflects changes.
@@ -97,7 +97,7 @@ func TestQueryAndPreview(t *testing.T) {
 	res, err = a.PreviewRows(ctx, engines.PreviewRowsInput{
 		TableID: "users", Limit: &limit, SortColumn: "name", SortDirection: "desc",
 	})
-	if err != nil || res.RowCount != 2 || !res.Truncated || res.Rows[0]["name"] != "z" {
+	if err != nil || res.RowCount != 2 || !res.Truncated || res.Value(0, "name") != "z" {
 		t.Fatalf("preview sort/limit: %+v %v", res, err)
 	}
 }
@@ -149,7 +149,7 @@ func TestSearchColumnFilterAndTruncation(t *testing.T) {
 	res, err := a.PreviewRows(ctx, engines.PreviewRowsInput{
 		TableID: "users", Search: "x@x",
 	})
-	if err != nil || res.RowCount != 1 || res.Rows[0]["name"] != "x" {
+	if err != nil || res.RowCount != 1 || res.Value(0, "name") != "x" {
 		t.Fatalf("text search failed: %+v %v", res, err)
 	}
 

@@ -119,14 +119,3 @@ func TestNormalizeValue(t *testing.T) {
 		t.Errorf("jsonb value: %v", got)
 	}
 }
-
-func TestRowsToMapsDuplicateColumns(t *testing.T) {
-	c := &collected{
-		fields: []pgconn.FieldDescription{{Name: "x"}, {Name: "x"}},
-		rows:   [][]any{{"first", "last"}},
-	}
-	m := rowsToMaps(c)
-	if m[0]["x"] != "last" {
-		t.Errorf("dup column should collapse to last value: %v", m[0])
-	}
-}

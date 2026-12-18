@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,6 +68,15 @@ func TestProvisionAndRevokePostgresAccount(t *testing.T) {
 
 	if err := ProvisionAccount(ctx, profile, cfg.Password, accountRef, credential, func() error { return nil }); err != nil {
 		t.Fatalf("provision failed: %v", err)
+	}
+	// The role's stored password is a SCRAM verifier: the plain password was
+	// never sent, so no statement log can hold it. Needs a superuser fixture
+	// to read pg_authid; skipped otherwise.
+	var stored string
+	if err := admin.QueryRow(ctx, `SELECT rolpassword FROM pg_authid WHERE rolname = $1`, credential.Username).Scan(&stored); err == nil {
+		if !strings.HasPrefix(stored, "SCRAM-SHA-256$") || strings.Contains(stored, credential.Password) {
+			t.Fatalf("stored password is not a SCRAM verifier: %.20q", stored)
+		}
 	}
 	var canConnect bool
 	if err := admin.QueryRow(ctx, `SELECT has_database_privilege($1, $2, 'CONNECT')`, credential.Username, database).Scan(&canConnect); err != nil || !canConnect {
