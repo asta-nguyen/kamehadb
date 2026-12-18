@@ -100,7 +100,7 @@ func TestNativePostgresGUIRequestCancellation(t *testing.T) {
 		t.Fatal("second native request did not terminate")
 	}
 	result, err := service.RunQuery("same", engines.RunQueryInput{Query: "SELECT 42 AS value"})
-	if err != nil || len(result.Rows) != 1 || result.Rows[0]["value"] != int32(42) {
+	if err != nil || len(result.Rows) != 1 || result.Value(0, "value") != int32(42) {
 		t.Fatal("pool unusable after cancellation", result, err)
 	}
 }

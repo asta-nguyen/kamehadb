@@ -266,11 +266,7 @@ func readRows(rows pgx.Rows, maxRows int64, budget *engines.ResultBudget) (*coll
 			}
 		}
 		if budget != nil {
-			row := make(map[string]any, len(fields))
-			for i, field := range fields {
-				row[field.Name] = vals[i]
-			}
-			accepted, err := budget.Add(row)
+			accepted, err := budget.Add(vals)
 			if err != nil {
 				return nil, err
 			}
@@ -336,22 +332,6 @@ func queryColumns(fields []pgconn.FieldDescription) []engines.QueryColumn {
 		cols[i] = engines.QueryColumn{Name: f.Name, Type: pgTypeName(f.DataTypeOID)}
 	}
 	return cols
-}
-
-// rowsToMaps collapses duplicate column names to the last value, matching
-// node-pg's default object row mode.
-func rowsToMaps(c *collected) []map[string]any {
-	out := make([]map[string]any, len(c.rows))
-	for i, r := range c.rows {
-		m := make(map[string]any, len(r))
-		for j, v := range r {
-			if j < len(c.fields) {
-				m[c.fields[j].Name] = v
-			}
-		}
-		out[i] = m
-	}
-	return out
 }
 
 func (a *Adapter) TestConnection(ctx context.Context) (*engines.TestConnectionResult, error) {
@@ -705,7 +685,7 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 		cols[i].Nullable = &tru
 	}
 	result := budget.Apply(&engines.QueryResult{
-		Columns: cols, Rows: rowsToMaps(res), RowCount: int64(len(res.rows)),
+		Columns: cols, Rows: res.rows, RowCount: int64(len(res.rows)),
 		DurationMs: durationMs,
 	})
 	return engines.FinishPreview(result, input, key, seek), nil
@@ -722,7 +702,7 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 		return nil, err
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: queryColumns(res.fields), Rows: rowsToMaps(res), RowCount: int64(len(res.rows)),
+		Columns: queryColumns(res.fields), Rows: res.rows, RowCount: int64(len(res.rows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000,
 	}), nil
 }
@@ -740,7 +720,7 @@ func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryIn
 		return nil, err
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: queryColumns(res.fields), Rows: rowsToMaps(res), RowCount: int64(len(res.rows)),
+		Columns: queryColumns(res.fields), Rows: res.rows, RowCount: int64(len(res.rows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000,
 	}), nil
 }

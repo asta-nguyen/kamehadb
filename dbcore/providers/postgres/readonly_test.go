@@ -48,7 +48,7 @@ func TestPostgresReadOnlyPathsRefuseWrites(t *testing.T) {
 	for _, timeout := range []int64{0, 30000} {
 		a := &Adapter{pool: pool, timeoutMs: timeout}
 		res, err := a.RunQueryReadOnly(ctx, engines.RunQueryInput{Query: `SELECT current_setting('transaction_read_only') AS ro`})
-		if err != nil || len(res.Rows) != 1 || res.Rows[0]["ro"] != "on" {
+		if err != nil || len(res.Rows) != 1 || res.Value(0, "ro") != "on" {
 			t.Fatalf("timeout %d: read-only setting: %v %+v", timeout, err, res)
 		}
 		writes := []string{

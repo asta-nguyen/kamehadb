@@ -1886,7 +1886,8 @@ export namespace store {
 	    sslCaCert?: string;
 	    filePath?: string;
 	    color?: string;
-	    connectionString?: string;
+	    hasPassword: boolean;
+	    hasConnectionString: boolean;
 	    readOnly: boolean;
 	    mcpEnabled: boolean;
 	    createdAt: string;
@@ -1909,7 +1910,8 @@ export namespace store {
 	        this.sslCaCert = source["sslCaCert"];
 	        this.filePath = source["filePath"];
 	        this.color = source["color"];
-	        this.connectionString = source["connectionString"];
+	        this.hasPassword = source["hasPassword"];
+	        this.hasConnectionString = source["hasConnectionString"];
 	        this.readOnly = source["readOnly"];
 	        this.mcpEnabled = source["mcpEnabled"];
 	        this.createdAt = source["createdAt"];

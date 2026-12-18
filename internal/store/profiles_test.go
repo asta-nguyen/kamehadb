@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
@@ -339,4 +340,84 @@ func TestProfileReadOnlyIgnoresUnreadableSecrets(t *testing.T) {
 	if _, err := s.ProfileReadOnly("missing"); !errors.Is(err, appengines.ErrConnectionNotFound) {
 		t.Fatalf("missing profile error = %v", err)
 	}
+}
+
+// Profiles cross into the webview, so their JSON must report that secrets
+// are saved without carrying them. Go callers still get the decrypted
+// connection string to dial with. (Why)
+func TestProfileJSONHidesSecrets(t *testing.T) {
+	withMemoryKeyring(t)
+	s := openTemp(t)
+	pgName, pgKind, password := "pg", engines.KindPostgres, "pg-secret-password"
+	pg, err := s.CreateProfile(ProfileInput{Name: &pgName, Kind: &pgKind, Password: &password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mongoName, mongoKind, conn := "mongo", engines.KindMongoDB, "mongodb://u:mongo-secret@h/db"
+	mongo, err := s.CreateProfile(ProfileInput{Name: &mongoName, Kind: &mongoKind, ConnectionString: &conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareName, bareKind := "bare", engines.KindSQLite
+	bare, err := s.CreateProfile(ProfileInput{Name: &bareName, Kind: &bareKind})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := s.ListProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Profile{}
+	for _, p := range listed {
+		byID[p.ID] = p
+	}
+	for _, tc := range []struct {
+		id                      string
+		hasPassword, hasConnStr bool
+	}{
+		{pg.ID, true, false},
+		{mongo.ID, false, true},
+		{bare.ID, false, false},
+	} {
+		got := byID[tc.id]
+		if got.HasPassword != tc.hasPassword || got.HasConnectionString != tc.hasConnStr {
+			t.Errorf("%s flags = password %v, connection string %v; want %v, %v",
+				got.Name, got.HasPassword, got.HasConnectionString, tc.hasPassword, tc.hasConnStr)
+		}
+	}
+	if got := byID[mongo.ID].ConnectionString; got == nil || *got != conn {
+		t.Fatalf("Go callers must still get the decrypted connection string, got %v", got)
+	}
+
+	single, err := s.GetProfile(mongo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []any{listed, single, mongo, pg} {
+		payload, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{password, "mongo-secret", `"connectionString"`, `"password"`} {
+			if strings.Contains(string(payload), secret) {
+				t.Errorf("profile JSON leaks %q: %s", secret, payload)
+			}
+		}
+	}
+	if !strings.Contains(mustJSON(t, single), `"hasConnectionString":true`) {
+		t.Errorf("profile JSON should flag the saved connection string: %s", mustJSON(t, single))
+	}
+	if !strings.Contains(mustJSON(t, pg), `"hasPassword":true`) {
+		t.Errorf("profile JSON should flag the saved password: %s", mustJSON(t, pg))
+	}
+}
+
+func mustJSON(t *testing.T, value any) string {
+	t.Helper()
+	payload, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(payload)
 }

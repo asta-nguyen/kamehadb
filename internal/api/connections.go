@@ -360,6 +360,34 @@ func (s *ConnectionsService) TestConnection(in store.ProfileInput) (*engines.Tes
 	return res, nil
 }
 
+// TestSavedConnection probes edited dialog values for a saved profile. The
+// webview never receives saved secrets, so an empty password or connection
+// string means "use the saved one", decrypted here in Go, matching the edit
+// dialog, which keeps a saved secret when its field is left empty. (Why)
+//
+// Each saved secret is decrypted only when its field is empty, so a locked or
+// reset vault still lets the user test newly typed credentials. (How)
+func (s *ConnectionsService) TestSavedConnection(id string, in store.ProfileInput) (*engines.TestConnectionResult, error) {
+	saved, err := s.store.GetProfileLenient(id)
+	if err != nil {
+		return nil, err
+	}
+	if saved == nil {
+		return nil, errConnectionNotFound
+	}
+	if strOf(in.Password) == "" && saved.HasPassword {
+		password, err := s.store.GetProfilePassword(id)
+		if err != nil {
+			return nil, err
+		}
+		in.Password = &password
+	}
+	if strOf(in.ConnectionString) == "" && saved.ConnectionString != nil {
+		in.ConnectionString = saved.ConnectionString
+	}
+	return s.TestConnection(in)
+}
+
 // CheckConnectionHealth is the single-shot probe behind the refresh button.
 func (s *ConnectionsService) CheckConnectionHealth(id string) (*engines.TestConnectionResult, error) {
 	profile, err := s.store.GetProfile(id)

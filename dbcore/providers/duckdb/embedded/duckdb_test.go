@@ -102,7 +102,7 @@ func TestAdapterEndToEnd(t *testing.T) {
 	if err != nil || prev.RowCount != 3 {
 		t.Fatalf("preview: %+v %v", prev, err)
 	}
-	if prev.Rows[0]["name"] != "alice" {
+	if prev.Value(0, "name") != "alice" {
 		t.Fatalf("row order wrong: %+v", prev.Rows[0])
 	}
 

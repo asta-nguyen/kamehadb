@@ -42,6 +42,10 @@ export function TestConnection(arg1) {
   return window['go']['api']['ConnectionsService']['TestConnection'](arg1);
 }
 
+export function TestSavedConnection(arg1, arg2) {
+  return window['go']['api']['ConnectionsService']['TestSavedConnection'](arg1, arg2);
+}
+
 export function UpdateConnection(arg1, arg2) {
   return window['go']['api']['ConnectionsService']['UpdateConnection'](arg1, arg2);
 }

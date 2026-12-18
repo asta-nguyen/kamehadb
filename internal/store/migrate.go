@@ -558,14 +558,20 @@ func (s *Store) exportRemovedProfiles() (string, error) {
 		return "", err
 	}
 	defer rows.Close()
-	var profiles []Profile
+	// Profile hides the connection string from JSON; the backup must keep
+	// it, so it is written explicitly here. (Why)
+	type exportedProfile struct {
+		Profile
+		ConnectionString *string `json:"connectionString,omitempty"`
+	}
+	var profiles []exportedProfile
 	for rows.Next() {
 		// Abort before purge rather than writing a backup without its secret. (Why)
 		p, err := s.scanProfile(rows, false)
 		if err != nil {
 			return "", err
 		}
-		profiles = append(profiles, p)
+		profiles = append(profiles, exportedProfile{Profile: p, ConnectionString: p.ConnectionString})
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
@@ -574,9 +580,9 @@ func (s *Store) exportRemovedProfiles() (string, error) {
 		return "", nil
 	}
 	payload := struct {
-		ExportedAt string    `json:"exportedAt"`
-		Reason     string    `json:"reason"`
-		Profiles   []Profile `json:"profiles"`
+		ExportedAt string            `json:"exportedAt"`
+		Reason     string            `json:"reason"`
+		Profiles   []exportedProfile `json:"profiles"`
 	}{
 		ExportedAt: time.Now().UTC().Format(time.RFC3339),
 		Reason:     "Engines removed in the Wails/Go rewrite; profiles are not usable by this app version.",

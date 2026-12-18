@@ -329,7 +329,12 @@ func FinishPreview(result *QueryResult, input PreviewRowsInput, key *ColumnInfo,
 	if result.HasMore == nil || !*result.HasMore || len(result.Rows) == 0 {
 		return result
 	}
-	cursor, err := EncodePreviewCursor(input, *key, result.Rows[len(result.Rows)-1][key.Name])
+	var value any
+	last := result.Rows[len(result.Rows)-1]
+	if column := result.ColumnIndex(key.Name); column >= 0 && column < len(last) {
+		value = last[column]
+	}
+	cursor, err := EncodePreviewCursor(input, *key, value)
 	if err != nil {
 		result.PaginationMode = PaginationOffset
 		return result

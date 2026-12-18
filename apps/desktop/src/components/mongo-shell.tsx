@@ -20,7 +20,8 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
   const { data: connections, isLoading, isError } = useConnections();
   const profile = connections?.find((c) => c.id === connectionId);
   const hasProfile = Boolean(profile);
-  const connectionString = profile?.connectionString ?? '';
+  // Only the saved-flag reaches the webview; Go starts the shell by profile ID.
+  const hasConnectionString = Boolean(profile?.hasConnectionString);
 
   // Forward keystrokes to the running shell session.
   const handleData = useCallback((data: string) => {
@@ -66,7 +67,7 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
       };
     }
 
-    if (!connectionString) {
+    if (!hasConnectionString) {
       const term = new Terminal({
         cursorBlink: false,
         fontSize: 13,
@@ -196,7 +197,7 @@ export function MongoShell({ tab, connectionId }: MongoShellProps) {
       resizeObserver.disconnect();
       term.dispose();
     };
-  }, [isLoading, isError, hasProfile, connectionString, connectionId, tab.id, handleData, handleResize]);
+  }, [isLoading, isError, hasProfile, hasConnectionString, connectionId, tab.id, handleData, handleResize]);
 
   return (
     <div className="h-full w-full overflow-hidden bg-black">

@@ -13,6 +13,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **Lighter query results** — SQL results cross from Go to the UI as a column list plus positional rows, and each row is encoded once while the result budget admits it. A 30,000-row Postgres query takes about 165 ms and 69 MB instead of 290 ms and 108 MB, and its payload drops from 5.8 MB to 3.5 MB.
+- **Saved connection secrets stay in Go** — connection lists no longer send decrypted connection strings to the UI; profiles only say whether a password or connection string is saved. Leaving the field empty while editing keeps the saved value, and testing an edited saved connection uses it from the store.
 - **Redis Console discovery** — the Redis key browser has an **Open Redis Console** button, and the console shows the platform's correct Run shortcut.
 - **Connection test feedback** — the connection dialog keeps results visible, suggests what to check for common failures, and lets users copy troubleshooting guidance without credentials or raw driver output.
 - **Landing page UX pass** — the hero and install section now lead with a direct "Download for free" link to the latest GitHub release (the source-build commands stay as a "build from source" panel), the AI section shows the question and the generated SQL side by side instead of a drag slider, and the demo video loads only when scrolled into view with a poster.

@@ -225,6 +225,8 @@ export function BadgeColorPicker({
   );
 }
 
+const SAVED_SECRET_PLACEHOLDER = 'Saved, leave empty to keep';
+
 export function ConnectionDetailsSection({
   form,
   kind,
@@ -232,6 +234,8 @@ export function ConnectionDetailsSection({
   fileInputRef,
   rootCAInputRef,
   isEditing,
+  hasSavedPassword = false,
+  hasSavedConnectionString = false,
 }: {
   form: UseFormReturn<CreateConnectionProfileInput>;
   kind: DbKind;
@@ -239,6 +243,9 @@ export function ConnectionDetailsSection({
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   rootCAInputRef: React.RefObject<HTMLInputElement | null>;
   isEditing: boolean;
+  /** Saved secrets are never sent to the form; an empty field keeps them. */
+  hasSavedPassword?: boolean;
+  hasSavedConnectionString?: boolean;
 }) {
   const sslEnabled = form.watch('ssl') ?? false;
   const rootCAField = form.register('sslCaCert');
@@ -266,12 +273,12 @@ export function ConnectionDetailsSection({
             htmlFor="connectionString"
             className="text-xs font-medium text-muted-foreground uppercase tracking-wide"
           >
-            Connection String <span className="text-destructive">*</span>
+            Connection String {!hasSavedConnectionString && <span className="text-destructive">*</span>}
           </Label>
           <Input
             id="connectionString"
             {...form.register('connectionString')}
-            placeholder="mongodb://localhost:27017"
+            placeholder={hasSavedConnectionString ? SAVED_SECRET_PLACEHOLDER : 'mongodb://localhost:27017'}
             className="font-mono text-xs"
           />
         </div>
@@ -354,13 +361,16 @@ export function ConnectionDetailsSection({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password" className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                Password {isPasswordRequired(kind) && <span className="text-destructive">*</span>}
+                Password{' '}
+                {isPasswordRequired(kind) && !(isEditing && hasSavedPassword) && (
+                  <span className="text-destructive">*</span>
+                )}
               </Label>
               <Input
                 id="password"
                 type="password"
                 onChange={(e) => form.setValue('password', e.target.value)}
-                placeholder={isEditing ? '(unchanged)' : ''}
+                placeholder={isEditing && hasSavedPassword ? SAVED_SECRET_PLACEHOLDER : ''}
               />
             </div>
           </div>

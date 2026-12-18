@@ -150,7 +150,7 @@ func isNumericString(s string) bool {
 
 // Read declared types before scanning so empty and capped pages retain their
 // metadata, while the shared collector bounds complete normalized rows.
-func rowsToMaps(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, []map[string]any, bool, error) {
+func collectRows(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, [][]any, bool, error) {
 	names, err := rows.Columns()
 	if err != nil {
 		return nil, nil, false, err
@@ -532,15 +532,15 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, limit, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, limit, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	result := budget.Apply(&engines.QueryResult{
 		Columns:    qcols,
-		Rows:       mapRows,
-		RowCount:   int64(len(mapRows)),
+		Rows:       resultRows,
+		RowCount:   int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	})
@@ -565,7 +565,7 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 		affected, _ := res.RowsAffected()
 		return &engines.QueryResult{
 			Columns:    []engines.QueryColumn{},
-			Rows:       []map[string]any{},
+			Rows:       [][]any{},
 			RowCount:   affected,
 			DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		}, nil
@@ -574,18 +574,18 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
 		Columns:    qcols,
-		Rows:       mapRows,
-		RowCount:   int64(len(mapRows)),
+		Rows:       resultRows,
+		RowCount:   int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil
@@ -609,18 +609,18 @@ func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryIn
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
 		Columns:    qcols,
-		Rows:       mapRows,
-		RowCount:   int64(len(mapRows)),
+		Rows:       resultRows,
+		RowCount:   int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil

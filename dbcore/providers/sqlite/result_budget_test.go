@@ -44,8 +44,8 @@ func TestGUIByteBudgets(t *testing.T) {
 	if len(encoded) > previewBytes || !result.Truncated || result.RowCount == 80 {
 		t.Fatalf("preview budget: bytes=%d rows=%d truncated=%v", len(encoded), result.RowCount, result.Truncated)
 	}
-	for _, row := range result.Rows {
-		if len(row["payload"].(string)) != 65536 {
+	for rowIndex := range result.Rows {
+		if len(result.Value(rowIndex, "payload").(string)) != 65536 {
 			t.Fatal("a cell was silently clipped")
 		}
 	}

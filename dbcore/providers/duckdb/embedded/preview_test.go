@@ -51,7 +51,7 @@ func TestNativeDuckDBExactPreviewKeys(t *testing.T) {
 					if direction == "desc" {
 						index = len(test.expected) - 1 - i
 					}
-					if got := fmt.Sprint(page.Rows[0]["id"]); got != test.expected[index] {
+					if got := fmt.Sprint(page.Value(0, "id")); got != test.expected[index] {
 						t.Fatalf("%s/%d: %s != %s", direction, i, got, test.expected[index])
 					}
 					more := i+1 < len(test.expected)
@@ -95,13 +95,13 @@ func TestNativeDuckDBPreviewScopeBoundsAndFallback(t *testing.T) {
 	if err != nil || first.PaginationMode != engines.PaginationKeyset || first.RowCount < 1 || first.RowCount >= 70 || first.LimitReason != engines.LimitReasonBytes {
 		t.Fatal(first, err)
 	}
-	last := fmt.Sprint(first.Rows[len(first.Rows)-1][`i"d`])
+	last := fmt.Sprint(first.Value(len(first.Rows)-1, `i"d`))
 	if _, err := a.RunQuery(ctx, engines.RunQueryInput{Query: `DELETE FROM pages WHERE "i""d" = ` + last}); err != nil {
 		t.Fatal(err)
 	}
 	input.Cursor = first.NextCursor
 	second, err := a.PreviewRowsWithColumns(ctx, input, columns)
-	if err != nil || second.RowCount < 1 || fmt.Sprint(second.Rows[0][`i"d`]) != fmt.Sprint(first.RowCount+1) {
+	if err != nil || second.RowCount < 1 || fmt.Sprint(second.Value(0, `i"d`)) != fmt.Sprint(first.RowCount+1) {
 		t.Fatal("deleted anchor or OR search repeated rows", second, err)
 	}
 	changed := input

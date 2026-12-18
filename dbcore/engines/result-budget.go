@@ -24,7 +24,8 @@ var errResultBudget = errors.New("result byte budget exhausted")
 
 // ResultBudget admits complete rows before retaining them. The small envelope
 // reserve covers final timings, limit metadata and a bounded paging cursor.
-// JSON encoding happens per row, never as another complete result copy.
+// JSON encoding happens once per row; those bytes are kept and reused when the
+// result is sent, never encoded again as another complete result copy.
 type ResultBudget struct {
 	parent   context.Context
 	cancel   context.CancelFunc
@@ -33,10 +34,16 @@ type ResultBudget struct {
 	bytes    int64
 	rows     int64
 	reason   string
+	// The admission check encodes each row exactly once; keeping those bytes
+	// lets the transport reuse them instead of encoding the result again.
+	out     rowWriter
+	encoder *json.Encoder
 }
 
 func NewResultBudget(parent context.Context, cancel context.CancelFunc, maxRows, maxBytes int64) *ResultBudget {
-	return &ResultBudget{parent: parent, cancel: cancel, maxRows: maxRows, maxBytes: maxBytes, bytes: resultEnvelopeReserve + 2}
+	b := &ResultBudget{parent: parent, cancel: cancel, maxRows: maxRows, maxBytes: maxBytes, bytes: resultEnvelopeReserve + 2}
+	b.encoder = json.NewEncoder(&b.out)
+	return b
 }
 
 // Columns consume the same budget as rows, so wide metadata cannot bypass the
@@ -69,7 +76,8 @@ func (b *ResultBudget) stop(reason string) {
 
 // A false admission is intentional truncation, not a malformed value. Keep
 // every accepted value intact so editing and export never use clipped data.
-func (b *ResultBudget) Add(row map[string]any) (bool, error) {
+// The caller must append row to the result unchanged after a true admission.
+func (b *ResultBudget) Add(row []any) (bool, error) {
 	if b.maxRows > 0 && b.rows >= b.maxRows {
 		b.StopRows()
 		return false, nil
@@ -90,16 +98,25 @@ func (b *ResultBudget) Add(row map[string]any) (bool, error) {
 			return false, nil
 		}
 	}
-	n, err := encodedSize(row, remaining)
-	if errors.Is(err, errResultBudget) {
-		b.stop(LimitReasonBytes)
-		return false, nil
+	start := b.out.mark()
+	if b.rows > 0 {
+		b.out.appendBytes([]byte{','})
 	}
+	b.out.limit = remaining
+	b.out.n = 0
+	err := b.encoder.Encode(row)
 	if err != nil {
+		b.out.reset(start)
+		if errors.Is(err, errResultBudget) {
+			b.stop(LimitReasonBytes)
+			return false, nil
+		}
 		b.cancel()
 		return false, err
 	}
-	b.bytes += n + 1
+	// Encoder terminates every value with a newline; the array uses commas.
+	b.out.trimNewline()
+	b.bytes += b.out.n + 1
 	b.rows++
 	return true, nil
 }
@@ -117,6 +134,10 @@ func (b *ResultBudget) Error(err error) error {
 }
 
 func (b *ResultBudget) Apply(result *QueryResult) *QueryResult {
+	if int64(len(result.Rows)) == b.rows {
+		result.encoded = &encodedRows{chunks: b.out.chunks, size: b.out.size, rows: len(result.Rows)}
+	}
+	b.out = rowWriter{}
 	result.PayloadBytes = b.bytes
 	result.LimitReason = b.reason
 	more := b.reason != "" && b.rows > 0
