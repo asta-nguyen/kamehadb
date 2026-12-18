@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionProfile } from '@kamehadb/shared';
 import { KIND } from '@/lib/kinds';
-import { ConnectionDialog, needsPasswordReentry } from './connection-dialog';
+import { ConnectionDialog, invalidatesConnectionTest, needsPasswordReentry } from './connection-dialog';
 
 // Render dialog parts inline so the switch markup is reachable in Vitest's
 // Node-only setup; the real dialog portals out of the server-rendered tree.
@@ -125,5 +125,30 @@ describe('saved password and a changed endpoint', () => {
     expect(optional).toContain('Clear saved password');
     const required = renderToStaticMarkup(<ConnectionDialog open editConnection={profile({ hasPassword: true })} />);
     expect(required).not.toContain('Clear saved password');
+  });
+});
+
+describe('invalidatesConnectionTest', () => {
+  it('clears the result when a field that changes the connection is edited', () => {
+    for (const field of [
+      'host',
+      'port',
+      'database',
+      'username',
+      'password',
+      'kind',
+      'ssl',
+      'sslCaCert',
+      'connectionString',
+      'filePath',
+    ]) {
+      expect(invalidatesConnectionTest(field)).toBe(true);
+    }
+  });
+
+  it('keeps the result for display-only edits and form resets', () => {
+    for (const field of ['name', 'color', 'readOnly', undefined]) {
+      expect(invalidatesConnectionTest(field)).toBe(false);
+    }
   });
 });

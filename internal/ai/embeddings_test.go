@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -216,6 +217,30 @@ func TestBuildSchemaIndexKeepsOneSpacePerConnection(t *testing.T) {
 	}
 }
 
+// A new table embedded at another dimension under the same space makes the
+// kept rows unsearchable, so the whole connection is embedded again.
+func TestBuildSchemaIndexReembedsOnDimensionChange(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	f := &fakeEmbedServer{dims: 8}
+	srv := f.start(t)
+	cfg := ProviderConfig{Enabled: true, Model: "gpt-4o", BaseURL: srv.URL, APIKey: "k"}
+	a := &fakeAdapter{tables: []string{"users", "orders"}}
+	if n, err := BuildSchemaIndex(ctx, s, a, "conn-a", "openai", cfg, false); err != nil || n != 2 {
+		t.Fatalf("index: n=%d err=%v", n, err)
+	}
+	f.set(16, false)
+	a.tables = append(a.tables, "payments")
+	if n, err := BuildSchemaIndex(ctx, s, a, "conn-a", "openai", cfg, false); err != nil || n != 3 {
+		t.Fatalf("dimension change: n=%d err=%v, want all 3 tables re-embedded", n, err)
+	}
+	for id, d := range vectorDims(t, s, "conn-a") {
+		if d != 16 {
+			t.Fatalf("conn-a %s has %d dims, want 16", id, d)
+		}
+	}
+}
+
 func TestSearchRelevantSchemaStaysInSpace(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
@@ -291,7 +316,7 @@ func TestEmbedTextsBatches(t *testing.T) {
 	}
 
 	vectors, tag := embedTexts(ctx, "openai", cfg, texts)
-	if tag != remoteSpaceTag("openai", "text-embedding-3-small") || len(vectors) != len(texts) {
+	if tag != remoteSpaceTag("openai", "text-embedding-3-small", srv.URL) || len(vectors) != len(texts) {
 		t.Fatalf("tag %q, %d vectors", tag, len(vectors))
 	}
 	if want := []int{embeddingBatchSize, 6}; !slices.Equal(f.inputs, want) {
@@ -306,11 +331,45 @@ func TestEmbedTextsBatches(t *testing.T) {
 	f.inputs, f.noArrays = nil, true
 	f.mu.Unlock()
 	vectors, tag = embedTexts(ctx, "openai", cfg, texts[:3])
-	if tag != remoteSpaceTag("openai", "text-embedding-3-small") || len(vectors) != 3 {
+	if tag != remoteSpaceTag("openai", "text-embedding-3-small", srv.URL) || len(vectors) != 3 {
 		t.Fatalf("single-input fallback: tag %q, %d vectors", tag, len(vectors))
 	}
 	if want := []int{3, 1, 1, 1}; !slices.Equal(f.inputs, want) {
 		t.Fatalf("fallback request input counts %v, want %v", f.inputs, want)
+	}
+
+	// A batch of one that the server rejects as an array is retried as a
+	// string instead of falling back to the local hash.
+	f.mu.Lock()
+	f.inputs = nil
+	f.mu.Unlock()
+	vectors, tag = embedTexts(ctx, "openai", cfg, texts[:1])
+	if tag != remoteSpaceTag("openai", "text-embedding-3-small", srv.URL) || len(vectors) != 1 {
+		t.Fatalf("single-text fallback: tag %q, %d vectors", tag, len(vectors))
+	}
+	if want := []int{1, 1}; !slices.Equal(f.inputs, want) {
+		t.Fatalf("single-text request input counts %v, want %v", f.inputs, want)
+	}
+}
+
+// Another Base URL may serve another model under the same name, so it is
+// another space; the default endpoint keeps the plain tag, and no part of the
+// URL is stored as is.
+func TestRemoteSpaceTagIncludesEndpoint(t *testing.T) {
+	plain := remoteSpaceTag("openai", "text-embedding-3-small", "")
+	if plain != "remote:openai:text-embedding-3-small" {
+		t.Fatalf("default endpoint tag = %q", plain)
+	}
+	a := remoteSpaceTag("openai", "text-embedding-3-small", "http://localhost:1234/v1")
+	b := remoteSpaceTag("openai", "text-embedding-3-small", "https://gateway.example/v1?key=secret")
+	if a == plain || b == plain || a == b {
+		t.Fatalf("endpoints share a space: %q %q %q", plain, a, b)
+	}
+	if a != remoteSpaceTag("openai", "text-embedding-3-small", " http://localhost:1234/v1/ ") {
+		t.Fatal("a trailing slash or spaces changed the space")
+	}
+	if strings.Contains(b, "secret") || strings.Contains(b, "gateway") {
+		t.Fatalf("tag stores the URL: %q", b)
 	}
 }
 
@@ -379,5 +438,29 @@ func TestSchemaReadsUseDescribeSchema(t *testing.T) {
 	}
 	if dims := vectorDims(t, s, "c"); len(dims) != 1 {
 		t.Fatalf("vectors after drop: %v", dims)
+	}
+}
+
+// A model replaced under the same name returns vectors of another size. An
+// unchanged schema embeds nothing, so search reports it for a full rebuild.
+func TestSearchRelevantSchemaReportsSizeMismatch(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	f := &fakeEmbedServer{dims: 8}
+	srv := f.start(t)
+	cfg := ProviderConfig{Enabled: true, Model: "gpt-4o", BaseURL: srv.URL, APIKey: "k"}
+	a := &fakeAdapter{tables: []string{"users"}}
+	if _, err := BuildSchemaIndex(ctx, s, a, "c", "openai", cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	f.set(16, false)
+	if _, err := SearchRelevantSchema(ctx, s, "c", "users", "openai", cfg, 5); !errors.Is(err, ErrIndexDimension) {
+		t.Fatalf("err = %v, want ErrIndexDimension", err)
+	}
+	if n, err := BuildSchemaIndex(ctx, s, a, "c", "openai", cfg, true); err != nil || n != 1 {
+		t.Fatalf("forced rebuild: n=%d err=%v", n, err)
+	}
+	if hits, err := SearchRelevantSchema(ctx, s, "c", "users", "openai", cfg, 5); err != nil || len(hits) != 1 {
+		t.Fatalf("after rebuild: hits=%d err=%v", len(hits), err)
 	}
 }

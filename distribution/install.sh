@@ -101,12 +101,16 @@ else
   ln -sfn "$home/kamehadb" "$bin/kamehadb"
   icon=applications-development
   [ ! -f "$home/kamehadb.png" ] || icon="$home/kamehadb.png"
+  # A desktop entry's Exec takes a quoted argument: \, ", ` and $ get a
+  # backslash, the entry's own string escaping doubles every backslash, and
+  # % is doubled because Exec treats it as a field code.
+  exec_arg=$(printf '%s' "$home/kamehadb" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')
   cat > "$data/applications/kamehadb.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=KamehaDB
 Comment=Local-first database GUI
-Exec=$home/kamehadb
+Exec="$exec_arg"
 Icon=$icon
 Terminal=false
 Categories=Development;Database;

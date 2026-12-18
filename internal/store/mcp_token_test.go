@@ -65,3 +65,35 @@ func TestMCPTokenIsSealedAtRest(t *testing.T) {
 		t.Fatalf("want a new token, got %q", fresh.Token)
 	}
 }
+
+// Sealing a legacy token read before a rotation must not put the old token
+// back over the rotated one. (Why)
+func TestLegacyTokenSealDoesNotOverwriteRotation(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "kamehadb.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.GetMCPSettings(); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := s.RotateMCPToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "legacy-token" was read before the rotation stored its replacement.
+	got, err := s.openMCPToken("legacy-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != rotated {
+		t.Fatalf("openMCPToken returned %q, want the rotated token", got)
+	}
+	settings, err := s.GetMCPSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Token != rotated {
+		t.Fatalf("stored token = %q, want the rotated token kept", settings.Token)
+	}
+}

@@ -313,6 +313,7 @@ export namespace engines {
 	    type: string;
 	    nullable: boolean;
 	    default?: string;
+	    defaultKind?: string;
 	    primaryKey: boolean;
 	    foreignKey?: ColumnForeignKey;
 	    isVector?: boolean;
@@ -328,6 +329,7 @@ export namespace engines {
 	        this.type = source["type"];
 	        this.nullable = source["nullable"];
 	        this.default = source["default"];
+	        this.defaultKind = source["defaultKind"];
 	        this.primaryKey = source["primaryKey"];
 	        this.foreignKey = this.convertValues(source["foreignKey"], ColumnForeignKey);
 	        this.isVector = source["isVector"];
@@ -1534,6 +1536,7 @@ export namespace schema {
 	    type: string;
 	    nullable: boolean;
 	    default?: string;
+	    defaultKind?: string;
 	    primaryKey: boolean;
 	
 	    static createFrom(source: any = {}) {
@@ -1546,6 +1549,7 @@ export namespace schema {
 	        this.type = source["type"];
 	        this.nullable = source["nullable"];
 	        this.default = source["default"];
+	        this.defaultKind = source["defaultKind"];
 	        this.primaryKey = source["primaryKey"];
 	    }
 	}

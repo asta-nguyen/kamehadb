@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestShellLaunchKeepsPasswordOutOfArgs(t *testing.T) {
@@ -68,5 +69,67 @@ func TestNpmInstallIsPinned(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(MongoshVersion) {
 		t.Fatalf("MongoshVersion %q is not an exact version", MongoshVersion)
+	}
+}
+
+// While an install runs, a copy whose package.json already shows the pinned
+// version may still miss dependencies, so callers wait for the install.
+func TestResolveWaitsForRunningInstall(t *testing.T) {
+	t.Setenv("PATH", "")
+	if findMongoshOnPath() != nil {
+		t.Skip("mongosh is installed in a fixed location on this machine")
+	}
+	dataDir := t.TempDir()
+	pkgDir := filepath.Join(bundledInstallDir(dataDir), "node_modules", "mongosh")
+	binDir := filepath.Join(bundledInstallDir(dataDir), "node_modules", ".bin")
+	for _, d := range []string{pkgDir, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"version":"`+MongoshVersion+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "mongosh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	installMu.Lock()
+	installing, installDone = true, done
+	installMu.Unlock()
+	t.Cleanup(func() {
+		installMu.Lock()
+		installing, installResult, installErr = false, nil, nil
+		installMu.Unlock()
+	})
+
+	got := make(chan *Command, 1)
+	go func() {
+		cmd, _ := ResolveMongosh(dataDir)
+		got <- cmd
+	}()
+	select {
+	case <-got:
+		t.Fatal("ResolveMongosh returned while an install was running")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	want := &Command{Program: "installed"}
+	installMu.Lock()
+	installing, installResult, installErr = false, want, nil
+	close(done)
+	installMu.Unlock()
+	select {
+	case cmd := <-got:
+		if cmd != want {
+			t.Fatalf("got %+v, want the install's result", cmd)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ResolveMongosh did not return after the install finished")
+	}
+
+	if cmd, err := ResolveMongosh(dataDir); err != nil || cmd == nil || cmd.Program != filepath.Join(binDir, "mongosh") {
+		t.Fatalf("after the install, got %+v, %v; want the bundled copy", cmd, err)
 	}
 }

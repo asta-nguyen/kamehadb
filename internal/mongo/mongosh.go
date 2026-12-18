@@ -69,8 +69,15 @@ func ResolveMongosh(dataDir string) (*Command, error) {
 	if cmd := findMongoshOnPath(); cmd != nil {
 		return cmd, nil
 	}
+	// npm writes package.json before every dependency is unpacked, so a
+	// pinned version only means a usable copy once no install is running.
+	// The lock is held through the check so an install cannot start between
+	// seeing none running and reading the version.
+	installMu.Lock()
 	bundled := findBundledMongosh(dataDir)
-	if bundled != nil && bundledVersion(dataDir) == MongoshVersion {
+	ready := !installing && bundled != nil && bundledVersion(dataDir) == MongoshVersion
+	installMu.Unlock()
+	if ready {
 		return bundled, nil
 	}
 	cmd, err := installBundledMongosh(dataDir)

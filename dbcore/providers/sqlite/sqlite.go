@@ -11,6 +11,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -125,11 +126,27 @@ func readOnlyDSN(path string) string {
 // slash SQLite expects (file:/C:/data.db). Only the characters that would end
 // the path or start an escape are percent-encoded.
 func uriPath(path string) string {
+	return uriPathFor(runtime.GOOS, path)
+}
+
+// uriPathFor is uriPath for a given GOOS. Only Windows has drive letters, so
+// a POSIX relative name such as a:b.db stays relative.
+func uriPathFor(goos, path string) string {
 	p := filepath.ToSlash(path)
-	if len(p) >= 2 && p[1] == ':' {
-		p = "/" + p
+	if goos == "windows" {
+		p = strings.ReplaceAll(p, `\`, "/")
+		// Only an absolute drive path gets the URI's leading slash. A
+		// drive-relative one (C:foo.db) stays as typed, since "/C:foo.db"
+		// names another file. (Why)
+		if len(p) >= 3 && p[1] == ':' && p[2] == '/' && isDriveLetter(p[0]) {
+			p = "/" + p
+		}
 	}
 	return strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(p)
+}
+
+func isDriveLetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 // openReadOnly opens a separate handle that SQLite itself keeps read-only.
@@ -727,6 +744,19 @@ func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQuer
 	}, nil
 }
 
+// clampEstimate converts a float estimate to int64 without overflow: a value
+// at or past 2^63, possible with rowids near the int64 limit, would wrap to a
+// negative count, so it saturates at math.MaxInt64.
+func clampEstimate(v float64) int64 {
+	if v >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	if v < 0 {
+		return 0
+	}
+	return int64(v)
+}
+
 // rowEstimate returns a table's row count without walking a large table
 // (COUNT(*) reads every page: half a second cold on a 10M-row file); the stats views
 // label it approximate. Up to sqliteExactCountLimit rows the count is exact
@@ -751,7 +781,7 @@ func (a *Adapter) rowEstimate(ctx context.Context, table string) (int64, error) 
 		fmt.Sprintf("SELECT (SELECT min(rowid) FROM %[1]s), (SELECT max(rowid) FROM %[1]s), (SELECT rowid FROM %[1]s ORDER BY rowid LIMIT 1 OFFSET %[2]d)", esc(table), sqliteExactCountLimit),
 	).Scan(&low, &high, &edge); err == nil && edge > low {
 		density := float64(sqliteExactCountLimit+1) / (float64(edge) - float64(low) + 1)
-		return int64(math.Round((float64(high) - float64(low) + 1) * density)), nil
+		return clampEstimate(math.Round((float64(high) - float64(low) + 1) * density)), nil
 	}
 	// A missing sqlite_stat1 or a table it does not cover leaves the bound.
 	var analyzed sql.NullInt64

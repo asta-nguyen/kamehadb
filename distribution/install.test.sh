@@ -40,7 +40,7 @@ check "fresh install succeeds" "run_install"
 check "app is installed" "[ \"\$('$work/home/.local/bin/kamehadb')\" = 'kamehadb 9.9.0' ]"
 check "icon is installed" "[ -f '$work/home/.local/share/kamehadb/kamehadb.png' ]"
 check "launcher entry points at the app" \
-  "grep -qx 'Exec=$work/home/.local/share/kamehadb/kamehadb' '$work/home/.local/share/applications/kamehadb.desktop'"
+  "grep -qxF 'Exec=\"$work/home/.local/share/kamehadb/kamehadb\"' '$work/home/.local/share/applications/kamehadb.desktop'"
 check "launcher entry uses the icon" \
   "grep -qx 'Icon=$work/home/.local/share/kamehadb/kamehadb.png' '$work/home/.local/share/applications/kamehadb.desktop'"
 check "PATH hint is shown" "grep -q 'Add $work/home/.local/bin to your PATH' '$work/out.txt'"
@@ -49,6 +49,18 @@ release 9.9.1
 check "update succeeds" "run_install"
 check "update replaces the app" "[ \"\$('$work/home/.local/bin/kamehadb')\" = 'kamehadb 9.9.1' ]"
 check "no staging folder is left" "[ ! -e '$work/home/.local/share/kamehadb.new' ]"
+
+# A data folder with a space and a $ still gives a working launcher: the
+# path is quoted, the $ gets a backslash, and that backslash is doubled by
+# the desktop entry's string escaping.
+spaced="$work/App Data\$x"
+if ! env -i HOME="$work/home" PATH="/usr/bin:/bin" XDG_DATA_HOME="$spaced" KAMEHADB_RELEASES_URL="file://$work/assets" \
+  sh "$root/distribution/install.sh" > "$work/out.txt" 2>&1; then
+  echo "FAIL: install with a spaced data folder"; failures=$((failures + 1))
+fi
+if ! grep -qxF "Exec=\"$work/App Data\\\\\$x/kamehadb/kamehadb\"" "$spaced/applications/kamehadb.desktop"; then
+  echo "FAIL: launcher entry quotes and escapes a spaced path"; failures=$((failures + 1))
+fi
 
 printf 'tampered' >> "$work/assets/kamehadb-linux-amd64.tar.gz"
 check "damaged download is refused" "! run_install"

@@ -12,14 +12,7 @@ import {
   type ConnectionProfile,
   type DbKind,
 } from '@kamehadb/shared';
-import {
-  KIND,
-  ALL_KINDS,
-  PROTOCOL_ALIASES,
-  DEFAULT_PORTS,
-  isFileDatabaseKind,
-  isSqlKind,
-} from '@/lib/kinds';
+import { KIND, ALL_KINDS, PROTOCOL_ALIASES, DEFAULT_PORTS, isFileDatabaseKind, isSqlKind } from '@/lib/kinds';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -71,8 +64,7 @@ function parseConnectionUrl(url: string): Partial<CreateConnectionProfileInput> 
   }
 }
 
-export const PASSWORD_REENTRY_MESSAGE =
-  'Re-enter the password when changing the host, port, username or database type';
+export const PASSWORD_REENTRY_MESSAGE = 'Re-enter the password when changing the host, port, username or database type';
 
 /**
  * A saved password belongs to the server and account it was typed for, and
@@ -100,6 +92,15 @@ export function needsPasswordReentry(
   );
 }
 
+// Fields that change only how the connection is shown or used, not where or
+// how it connects, so editing them keeps the last test result.
+const TEST_NEUTRAL_FIELDS = new Set(['name', 'color', 'readOnly']);
+
+/** Whether editing `field` makes the last connection test result stale. */
+export function invalidatesConnectionTest(field: string | undefined): boolean {
+  return field != null && !TEST_NEUTRAL_FIELDS.has(field);
+}
+
 type ConnectionDialogProps = {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -115,6 +116,15 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rootCAInputRef = useRef<HTMLInputElement>(null);
   const [passwordCleared, setPasswordCleared] = useState(false);
+  // Clearing the saved password is not a form field, so the watcher below
+  // misses it; it changes what the next test sends, so the old result goes.
+  const handlePasswordClearedChange = useCallback(
+    (cleared: boolean) => {
+      setPasswordCleared(cleared);
+      resetConnectionTest();
+    },
+    [resetConnectionTest],
+  );
 
   const form = useForm<CreateConnectionProfileInput>({
     resolver: zodResolver(
@@ -167,6 +177,15 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   useEffect(() => {
     if (open === false) resetConnectionTest();
   }, [open, resetConnectionTest]);
+
+  // A result describes the values that were tested, so a "Connected" or an
+  // error is cleared once the user edits a field that changes the connection.
+  useEffect(() => {
+    const sub = form.watch((_values, { name }) => {
+      if (invalidatesConnectionTest(name)) resetConnectionTest();
+    });
+    return () => sub.unsubscribe();
+  }, [form, resetConnectionTest]);
 
   // Auto-fill name and auto-test when SQLite file is selected
   const filePath = form.watch('filePath');
@@ -223,8 +242,11 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
 
   async function handleTest() {
     const values = form.getValues();
+    // Test what Save would keep: a cleared saved password is not used.
+    const input =
+      passwordCleared && !values.password && editConnection?.hasPassword ? { ...values, clearPassword: true } : values;
     try {
-      const result = await runConnectionTest({ input: values, savedId: editConnection?.id });
+      const result = await runConnectionTest({ input, savedId: editConnection?.id });
       if (result.success) {
         toastSuccess('Connection successful!');
       }
@@ -334,7 +356,7 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
               hasSavedPassword={editConnection?.hasPassword}
               hasSavedConnectionString={editConnection?.hasConnectionString}
               passwordCleared={passwordCleared}
-              onPasswordClearedChange={setPasswordCleared}
+              onPasswordClearedChange={handlePasswordClearedChange}
               isEditing={isEditing}
             />
 
@@ -348,7 +370,8 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
                     Read-only
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    When off, SQL statements run from the GUI, the psql terminal and restores can modify this database. MCP stays read-only.
+                    When off, SQL statements run from the GUI, the psql terminal and restores can modify this database.
+                    MCP stays read-only.
                   </p>
                 </div>
                 <Switch

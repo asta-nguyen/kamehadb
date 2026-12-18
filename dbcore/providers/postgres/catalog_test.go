@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asta-nguyen/kamehadb/dbcore/engines"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -252,15 +253,16 @@ func TestVectorColumnOutsideSearchPath(t *testing.T) {
 	err = pool.QueryRow(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`).Scan(&extSchema)
 	if err != nil {
 		extSchema = fmt.Sprintf("kamehadb_vector_ext_%d", suffix)
-		if _, err := pool.Exec(ctx, "CREATE SCHEMA "+extSchema); err != nil {
+		extIdent := pgx.Identifier{extSchema}.Sanitize()
+		if _, err := pool.Exec(ctx, "CREATE SCHEMA "+extIdent); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
-			if _, err := pool.Exec(context.Background(), "DROP SCHEMA "+extSchema+" CASCADE"); err != nil {
+			if _, err := pool.Exec(context.Background(), "DROP SCHEMA "+extIdent+" CASCADE"); err != nil {
 				t.Errorf("drop %s: %v", extSchema, err)
 			}
 		}()
-		if _, err := pool.Exec(ctx, "CREATE EXTENSION vector SCHEMA "+extSchema); err != nil {
+		if _, err := pool.Exec(ctx, "CREATE EXTENSION vector SCHEMA "+extIdent); err != nil {
 			t.Skipf("pgvector not available: %v", err)
 		}
 	}
@@ -275,7 +277,7 @@ func TestVectorColumnOutsideSearchPath(t *testing.T) {
 	if _, err := pool.Exec(ctx, "SET search_path TO "+schema); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE vec_doc (id int PRIMARY KEY, embedding %s.vector(3))`, extSchema)); err != nil {
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE TABLE vec_doc (id int PRIMARY KEY, embedding %s.vector(3))`, pgx.Identifier{extSchema}.Sanitize())); err != nil {
 		t.Fatal(err)
 	}
 

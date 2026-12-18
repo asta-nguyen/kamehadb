@@ -487,7 +487,13 @@ export function AIChatPanel({ connectionId, onClose, width = AI_CHAT_PANEL_DEFAU
     resendFrom,
   } = useChat({
     url: '/ai/chat',
-    forwardedProps: connectionId ? { connectionId, mongoDatabase, tableId: pendingAiPrompt?.tableId } : undefined,
+    forwardedProps: connectionId
+      ? {
+          connectionId,
+          mongoDatabase,
+          tableId: pendingAiPrompt?.connectionId === connectionId ? pendingAiPrompt.tableId : undefined,
+        }
+      : undefined,
   });
 
   // Connection reset — must run BEFORE the pending-prompt effect so that
@@ -511,6 +517,12 @@ export function AIChatPanel({ connectionId, onClose, width = AI_CHAT_PANEL_DEFAU
     // sentPromptRef and cleared messages. The next render will re-enter
     // this effect with the correct connection's empty message list.
     if (prevConnectionIdRef.current !== connectionId) return;
+    // A prompt queued for another connection (the panel was switched while it
+    // loaded) is dropped rather than sent here.
+    if (pendingAiPrompt.connectionId !== connectionId) {
+      clearPendingAiPrompt();
+      return;
+    }
     sentPromptRef.current = pendingAiPrompt;
     sendMessage(pendingAiPrompt.prompt);
     clearPendingAiPrompt();

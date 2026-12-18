@@ -82,11 +82,22 @@ type ColumnForeignKey struct {
 	Column string `json:"column"`
 }
 
+// DefaultLiteral, DefaultExpression and DefaultSQL are ColumnInfo.DefaultKind
+// values. MySQL reports Default as raw text, a literal or an expression;
+// MariaDB reports it as SQL. Other engines, and snapshots taken before
+// v2.2.0, leave the kind empty.
+const (
+	DefaultLiteral    = "literal"
+	DefaultExpression = "expression"
+	DefaultSQL        = "sql"
+)
+
 type ColumnInfo struct {
 	Name             string            `json:"name"`
 	Type             string            `json:"type"`
 	Nullable         bool              `json:"nullable"`
 	Default          *string           `json:"default"`
+	DefaultKind      string            `json:"defaultKind,omitempty"`
 	PrimaryKey       bool              `json:"primaryKey"`
 	ForeignKey       *ColumnForeignKey `json:"foreignKey,omitempty"`
 	IsVector         bool              `json:"isVector,omitempty"`

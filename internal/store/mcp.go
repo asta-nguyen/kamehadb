@@ -98,8 +98,20 @@ func (s *Store) openMCPToken(stored string) (string, error) {
 	}
 	if !strings.HasPrefix(stored, secretFormatVersion+".") {
 		if sealed, err := s.encryptSecret(mcpSettingsRecord, mcpTokenField, stored); err == nil {
-			if _, err := s.db.Exec(`UPDATE mcp_settings SET token = ? WHERE id = 1`, sealed); err != nil {
+			// Only replace the plaintext that was read: a rotation that ran
+			// in between has already stored a newer token, which wins. (Why)
+			res, err := s.db.Exec(`UPDATE mcp_settings SET token = ? WHERE id = 1 AND token = ?`, sealed, stored)
+			if err != nil {
 				return "", err
+			}
+			if n, err := res.RowsAffected(); err == nil && n == 0 {
+				var current string
+				if err := s.db.QueryRow(`SELECT token FROM mcp_settings WHERE id = 1`).Scan(&current); err != nil {
+					return "", err
+				}
+				if current != stored {
+					return s.openMCPToken(current)
+				}
 			}
 		} else {
 			logs.Warn("store", "MCP token left unencrypted: "+err.Error())

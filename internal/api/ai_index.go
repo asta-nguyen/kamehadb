@@ -66,6 +66,7 @@ type schemaIndexer struct {
 type schemaIndexState struct {
 	running  bool
 	stale    bool
+	rebuild  bool // the next build embeds every table again
 	provider string
 	finished time.Time
 
@@ -110,11 +111,12 @@ func (x *schemaIndexer) ensure(connectionID, provider string, config ai.Provider
 		return false
 	}
 	st.running, st.stale, st.provider = true, false, provider
-	gen := st.gen
+	gen, force := st.gen, st.rebuild
+	st.rebuild = false
 	x.wg.Add(1)
 	x.mu.Unlock()
 
-	go x.run(connectionID, provider, config, gen)
+	go x.run(connectionID, provider, config, gen, force)
 	return true
 }
 
@@ -127,12 +129,12 @@ func (x *schemaIndexer) ready(connectionID, provider string) bool {
 	return st != nil && st.built && st.builtGen == st.gen && st.builtProvider == provider
 }
 
-func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderConfig, gen int) {
+func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderConfig, gen int, force bool) {
 	defer x.wg.Done()
 	ctx, cancel := context.WithTimeout(x.root, schemaIndexTimeout)
 	defer cancel()
 	start := x.now()
-	count, err := x.buildOnce(ctx, connectionID, provider, config)
+	count, err := x.buildOnce(ctx, connectionID, provider, config, force)
 	switch {
 	case err != nil:
 		logs.Warn("ai-indexer", fmt.Sprintf("%s: schema index not updated: %v", connectionID, err))
@@ -154,13 +156,14 @@ func (x *schemaIndexer) run(connectionID, provider string, config ai.ProviderCon
 			// The stored index may now be part-written or describe an old
 			// schema, so chats use the full schema until a build succeeds.
 			st.built = false
+			st.rebuild = st.rebuild || force
 		} else {
 			st.built, st.builtGen, st.builtProvider = true, gen, provider
 		}
 	}
 }
 
-func (x *schemaIndexer) buildOnce(ctx context.Context, connectionID, provider string, config ai.ProviderConfig) (count int, err error) {
+func (x *schemaIndexer) buildOnce(ctx context.Context, connectionID, provider string, config ai.ProviderConfig, force bool) (count int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
@@ -170,7 +173,7 @@ func (x *schemaIndexer) buildOnce(ctx context.Context, connectionID, provider st
 	if err != nil {
 		return 0, err
 	}
-	return x.build(ctx, x.st, adapter, connectionID, provider, config, false)
+	return x.build(ctx, x.st, adapter, connectionID, provider, config, force)
 }
 
 // invalidate marks a connection's index stale so the next chat rebuilds it.
@@ -180,6 +183,17 @@ func (x *schemaIndexer) invalidate(connectionID string) {
 	defer x.mu.Unlock()
 	if st := x.state[connectionID]; st != nil {
 		st.stale = true
+		st.gen++
+	}
+}
+
+// rebuild marks a connection's index stale and has the next build embed
+// every table again, for vectors of the wrong size (see ai.ErrIndexDimension).
+func (x *schemaIndexer) rebuild(connectionID string) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if st := x.state[connectionID]; st != nil {
+		st.stale, st.rebuild = true, true
 		st.gen++
 	}
 }

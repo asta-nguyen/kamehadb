@@ -1,6 +1,9 @@
 package schema
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+)
 
 // COLUMN_FIELDS / INDEX_FIELDS from lib/constants.ts.
 var (
@@ -37,6 +40,15 @@ func colField(c *ColumnSnapshot, field string) any {
 	return nil
 }
 
+// defaultKindChanged reports a default whose kind changed. Snapshots taken
+// before kinds were recorded have none, so a missing kind never counts;
+// otherwise the first snapshot after an upgrade would flag every default.
+func defaultKindChanged(before, after *ColumnSnapshot) bool {
+	return before.Default != nil && after.Default != nil &&
+		before.DefaultKind != "" && after.DefaultKind != "" &&
+		before.DefaultKind != after.DefaultKind
+}
+
 func compareColumns(before, after []ColumnSnapshot) []ColumnDiff {
 	beforeByName := map[string]*ColumnSnapshot{}
 	for i := range before {
@@ -67,6 +79,14 @@ func compareColumns(before, after []ColumnSnapshot) []ColumnDiff {
 			fv, tv := colField(b, field), colField(&after[i], field)
 			if fv != tv {
 				changes = append(changes, ValueChange{Field: field, From: fv, To: tv})
+			} else if field == "default" && defaultKindChanged(b, &after[i]) {
+				// Same text, other meaning: MySQL reports 'CURRENT_TIMESTAMP'
+				// and CURRENT_TIMESTAMP alike and tells them apart by kind.
+				changes = append(changes, ValueChange{
+					Field: field,
+					From:  fmt.Sprintf("%v (%s)", fv, b.DefaultKind),
+					To:    fmt.Sprintf("%v (%s)", tv, after[i].DefaultKind),
+				})
 			}
 		}
 		if len(changes) > 0 {

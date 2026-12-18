@@ -116,6 +116,7 @@ export function QueryHistoryPanel({ connectionId, onSelectQuery, onClose, width 
     if (group.p95 === null) return;
     openAiChatPanel(connectionId);
     setPendingAiPrompt({
+      connectionId,
       prompt: SLOW_QUERY_AI_ACTIONS[action].buildPrompt({
         pattern: group.pattern,
         sampleQuery: group.lastEntry.query,

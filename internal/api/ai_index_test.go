@@ -24,17 +24,19 @@ func (l indexLookup) Get(context.Context, string) (engines.SQLAdapter, error) {
 type recordedBuilds struct {
 	mu      sync.Mutex
 	calls   []string
+	forced  []bool
 	release chan struct{}
 	err     error
 }
 
-func (r *recordedBuilds) build(_ context.Context, _ *store.Store, _ engines.SQLAdapter, connectionID, provider string, _ ai.ProviderConfig, _ bool) (int, error) {
+func (r *recordedBuilds) build(_ context.Context, _ *store.Store, _ engines.SQLAdapter, connectionID, provider string, _ ai.ProviderConfig, force bool) (int, error) {
 	if r.release != nil {
 		<-r.release
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, connectionID+"/"+provider)
+	r.forced = append(r.forced, force)
 	if r.err != nil {
 		return 0, r.err
 	}
@@ -250,5 +252,32 @@ func TestSchemaIndexerCloseIsBounded(t *testing.T) {
 	x.ensure("c1", "openai", ai.ProviderConfig{})
 	if x.close(20 * time.Millisecond) {
 		t.Fatal("close reported success while the build still ran")
+	}
+}
+
+// Vectors of the wrong size make the next build embed every table again,
+// once; the build after that is incremental.
+func TestSchemaIndexerRebuildForcesFullBuildOnce(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	b := &recordedBuilds{}
+	x := newTestIndexer(indexLookup{}, b, &now)
+	cfg := ai.ProviderConfig{}
+	x.ensure("c1", "openai", cfg)
+	x.wait()
+	x.rebuild("c1")
+	if x.ready("c1", "openai") {
+		t.Fatal("index still searched after a size mismatch")
+	}
+	if !x.ensure("c1", "openai", cfg) {
+		t.Fatal("rebuild did not start a build")
+	}
+	x.wait()
+	x.invalidate("c1")
+	x.ensure("c1", "openai", cfg)
+	x.wait()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.forced) != 3 || b.forced[0] || !b.forced[1] || b.forced[2] {
+		t.Fatalf("forced builds: %v, want [false true false]", b.forced)
 	}
 }

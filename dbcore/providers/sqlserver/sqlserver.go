@@ -484,6 +484,10 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 // (dynamic SQL can commit any nesting depth), so @@TRANCOUNT is checked after
 // the batch and an ended transaction is reported instead of a silent success.
 func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	// The query timeout starts before BeginTx, so waiting for a pooled
+	// connection counts against it as it does for RunQuery.
+	ctx, cancel := a.queryCtx(ctx)
+	defer cancel()
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

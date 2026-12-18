@@ -273,6 +273,19 @@ func (a *Adapter) ListTables(ctx context.Context, schema *string) ([]engines.Tab
 	return out, rows.Err()
 }
 
+// defaultKind says how to read COLUMN_DEFAULT. MySQL reports a literal
+// default unquoted (pending, not 'pending') and marks an expression default
+// DEFAULT_GENERATED in EXTRA; MariaDB already reports SQL.
+func defaultKind(isMariaDB bool, extra string) string {
+	if isMariaDB {
+		return engines.DefaultSQL
+	}
+	if strings.Contains(strings.ToUpper(extra), "DEFAULT_GENERATED") {
+		return engines.DefaultExpression
+	}
+	return engines.DefaultLiteral
+}
+
 func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engines.ColumnInfo, error) {
 	schema, table := splitTableID(a.database, tableID)
 	rows, err := a.queryRows(ctx,
@@ -281,6 +294,7 @@ func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engine
 		  c.COLUMN_TYPE AS type,
 		  c.IS_NULLABLE AS nullable,
 		  c.COLUMN_DEFAULT AS `+"`default`"+`,
+		  c.EXTRA AS extra,
 		  IF(c.COLUMN_KEY = 'PRI', TRUE, FALSE) AS primary_key,
 		  ku.REFERENCED_TABLE_NAME AS ref_table,
 		  ku.REFERENCED_COLUMN_NAME AS ref_column
@@ -299,15 +313,16 @@ func (a *Adapter) GetTableColumns(ctx context.Context, tableID string) ([]engine
 	for rows.Next() {
 		var c engines.ColumnInfo
 		var nullable string
-		var def sql.NullString
+		var def, extra sql.NullString
 		var refTable, refCol sql.NullString
-		if err := rows.Scan(&c.Name, &c.Type, &nullable, &def, &c.PrimaryKey, &refTable, &refCol); err != nil {
+		if err := rows.Scan(&c.Name, &c.Type, &nullable, &def, &extra, &c.PrimaryKey, &refTable, &refCol); err != nil {
 			return nil, err
 		}
 		c.Nullable = nullable == "YES"
 		if def.Valid {
 			s := def.String
 			c.Default = &s
+			c.DefaultKind = defaultKind(a.isMariaDB, extra.String)
 		}
 		if refTable.Valid {
 			c.ForeignKey = &engines.ColumnForeignKey{Table: refTable.String, Column: refCol.String}

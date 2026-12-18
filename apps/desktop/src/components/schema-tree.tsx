@@ -115,6 +115,7 @@ function TableItem({
   function handleAiAction(action: AiSchemaAction) {
     openAiChatPanel(connectionId);
     setPendingAiPrompt({
+      connectionId,
       prompt: AI_SCHEMA_ACTIONS[action].buildPrompt(qualifiedName),
       tableId: table.id,
     });
