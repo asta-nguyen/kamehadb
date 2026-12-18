@@ -36,9 +36,10 @@ import oracle from 'thesvg/oracle';
 import postgresql from 'thesvg/postgresql';
 import redis from 'thesvg/redis';
 import sqlite from 'thesvg/sqlite';
-import { RELEASES_URL } from '@/lib/links';
+import { GATEKEEPER_HELP_URL, RELEASES_URL } from '@/lib/links';
 import { useMediaQuery } from '@/lib/use-media-query';
 import { EngineMatrix } from './engine-matrix';
+import { InstallCommands } from './install-commands';
 import { SchemaGraph3D } from './schema-graph-3d';
 import { BrandIcon } from './ui/brand-icon';
 
@@ -836,7 +837,11 @@ export default function HomeView({ githubStars }: HomeViewProps) {
               </motion.p>
               <div className="space-y-4">
                 {[
-                  { step: '1', title: 'Download the app', desc: 'Available for macOS, Windows, and Linux' },
+                  {
+                    step: '1',
+                    title: 'Install the app',
+                    desc: 'One command in a terminal, or download it for macOS, Windows, and Linux',
+                  },
                   {
                     step: '2',
                     title: 'Add your connection',
@@ -860,9 +865,13 @@ export default function HomeView({ githubStars }: HomeViewProps) {
                   </motion.div>
                 ))}
               </div>
-              {/* Download first: most visitors want a binary, the terminal on the right is for contributors. */}
+              {/* Installer first: it verifies the download and skips the macOS Gatekeeper prompt. */}
+              <motion.div className="mt-8" variants={fadeUp} transition={{ duration: 0.4 }}>
+                <InstallCommands />
+              </motion.div>
+              {/* The direct download stays for visitors who prefer an installer file. */}
               <motion.div
-                className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3"
+                className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3"
                 variants={fadeUp}
                 transition={{ duration: 0.4 }}
               >
@@ -877,6 +886,20 @@ export default function HomeView({ githubStars }: HomeViewProps) {
                 </a>
                 <span className="text-sm text-muted">macOS · Windows · Linux</span>
               </motion.div>
+              {/* A DMG downloaded in a browser is quarantined because the app is signed ad hoc, not notarized. */}
+              <motion.p className="mt-4 text-sm text-muted" variants={fadeUp} transition={{ duration: 0.4 }}>
+                On macOS, a downloaded copy may be blocked the first time. Open System Settings → Privacy &amp;
+                Security and click Open Anyway, or{' '}
+                <a
+                  href={GATEKEEPER_HELP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-amber-700 underline underline-offset-4 hover:text-amber-600 dark:text-amber-400"
+                >
+                  see the other fix
+                </a>
+                . The install command above avoids this.
+              </motion.p>
             </motion.div>
 
             <motion.div
