@@ -5,13 +5,13 @@ import "database/sql"
 // CollectSQLRows keeps driver-specific metadata/value normalization outside the
 // common admission loop. Budget cancellation happens before callers close the
 // cursor, avoiding a drain of the rows the GUI will never display.
-func CollectSQLRows(rows *sql.Rows, columns []QueryColumn, maxRows int64, normalize func(any) any, budget *ResultBudget) ([]QueryColumn, []map[string]any, bool, error) {
+func CollectSQLRows(rows *sql.Rows, columns []QueryColumn, maxRows int64, normalize func(any) any, budget *ResultBudget) ([]QueryColumn, [][]any, bool, error) {
 	if budget != nil {
 		if err := budget.SetColumns(columns); err != nil {
 			return nil, nil, false, err
 		}
 	}
-	out := make([]map[string]any, 0, 64)
+	out := make([][]any, 0, 64)
 	values := make([]any, len(columns))
 	pointers := make([]any, len(columns))
 	for i := range values {
@@ -29,9 +29,9 @@ func CollectSQLRows(rows *sql.Rows, columns []QueryColumn, maxRows int64, normal
 		if err := rows.Scan(pointers...); err != nil {
 			return nil, nil, false, err
 		}
-		row := make(map[string]any, len(columns))
-		for i, column := range columns {
-			row[column.Name] = JSONSafeInteger(normalize(values[i]))
+		row := make([]any, len(columns))
+		for i := range columns {
+			row[i] = JSONSafeInteger(normalize(values[i]))
 		}
 		if budget != nil {
 			accepted, err := budget.Add(row)

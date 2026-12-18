@@ -372,7 +372,10 @@ func TestMigrationExportsRemovedProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payload struct {
-		Profiles []Profile `json:"profiles"`
+		Profiles []struct {
+			ID               string  `json:"id"`
+			ConnectionString *string `json:"connectionString"`
+		} `json:"profiles"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		t.Fatal(err)

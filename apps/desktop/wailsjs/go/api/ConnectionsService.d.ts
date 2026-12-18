@@ -25,4 +25,6 @@ export function SetConnectionMCPEnabled(arg1:string,arg2:boolean):Promise<api.MC
 
 export function TestConnection(arg1:store.ProfileInput):Promise<engines.TestConnectionResult>;
 
+export function TestSavedConnection(arg1:string,arg2:store.ProfileInput):Promise<engines.TestConnectionResult>;
+
 export function UpdateConnection(arg1:string,arg2:store.ProfileInput):Promise<store.Profile>;

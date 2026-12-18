@@ -29,8 +29,8 @@ func TestSQLiteSeekPagesAndByteBoundaries(t *testing.T) {
 		if result.PaginationMode != engines.PaginationKeyset {
 			t.Fatal("rowid alias not eligible")
 		}
-		for _, row := range result.Rows {
-			id := row["id"].(int64)
+		for rowIndex := range result.Rows {
+			id := result.Value(rowIndex, "id").(int64)
 			if id != last+1 {
 				t.Fatalf("skipped/repeated id: got %d after %d", id, last)
 			}
@@ -57,10 +57,10 @@ func TestSQLiteSeekPagesAndByteBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Rows[0]["id"] != int64(130) {
+	if first.Value(0, "id") != int64(130) {
 		t.Fatal("descending filtered order failed")
 	}
-	anchor := first.Rows[len(first.Rows)-1]["id"]
+	anchor := first.Value(len(first.Rows)-1, "id")
 	if _, err := a.db.Exec("DELETE FROM seek_rows WHERE id=?", anchor); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestSQLiteSeekPagesAndByteBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Rows[0]["id"].(int64) >= anchor.(int64) {
+	if next.Value(0, "id").(int64) >= anchor.(int64) {
 		t.Fatal("deleted anchor broke seek")
 	}
 	input.Search = "other"
@@ -106,7 +106,7 @@ func TestSQLitePreviewFallbackShapes(t *testing.T) {
 	}
 	input.Cursor = first.NextCursor
 	next, err := a.PreviewRows(context.Background(), input)
-	if err != nil || next.Rows[0]["id"] != "b" {
+	if err != nil || next.Value(0, "id") != "b" {
 		t.Fatal("text key seek failed", err)
 	}
 }
@@ -158,12 +158,12 @@ func TestSQLiteBigIntegerCellsAreLossless(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Rows[0]["id"] != "9007199254740993" {
+	if first.Value(0, "id") != "9007199254740993" {
 		t.Fatalf("big integer cell can round in WebView: %v", first.Rows[0])
 	}
 	input.Cursor = first.NextCursor
 	next, err := a.PreviewRows(context.Background(), input)
-	if err != nil || next.Rows[0]["id"] != "9007199254740994" {
+	if err != nil || next.Value(0, "id") != "9007199254740994" {
 		t.Fatal("lossless integer cursor failed", err)
 	}
 }

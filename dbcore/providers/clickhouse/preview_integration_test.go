@@ -76,7 +76,7 @@ func TestPrivateNativeClickHouseFallback(t *testing.T) {
 	if err != nil || page.RowCount != 2 || page.PaginationMode != engines.PaginationOffset || page.NextCursor != "" || page.HasMore == nil || !*page.HasMore {
 		t.Fatal(page, err)
 	}
-	if page.Rows[0]["id"] != page.Rows[1]["id"] {
+	if page.Value(0, "id") != page.Value(1, "id") {
 		t.Fatal("fixture did not contain duplicate sorting keys")
 	}
 	if _, err := a.PreviewRows(ctx, engines.PreviewRowsInput{TableID: "pages", Cursor: "wrong-engine-cursor"}); !errors.Is(err, engines.ErrPreviewCursor) {
@@ -141,8 +141,8 @@ func TestPrivateNativeClickHouseHTTPBuffering(t *testing.T) {
 		if result.LimitReason != engines.LimitReasonBytes || result.PayloadBytes > engines.MaxGUIResultBytes || len(result.Rows) == 0 {
 			t.Fatal("native response was not bounded", result.LimitReason, result.PayloadBytes)
 		}
-		for _, row := range result.Rows {
-			if len(row["label"].(string)) != 64000 {
+		for rowIndex := range result.Rows {
+			if len(result.Value(rowIndex, "label").(string)) != 64000 {
 				t.Fatal("native value clipped")
 			}
 		}

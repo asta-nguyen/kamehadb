@@ -18,9 +18,9 @@ func TestResultBudgetWholeRows(t *testing.T) {
 	if err := budget.SetColumns(columns); err != nil {
 		t.Fatal(err)
 	}
-	rows := make([]map[string]any, 0)
+	rows := make([][]any, 0)
 	for _, value := range []string{"é<&\"\n", "second", "third"} {
-		row := map[string]any{"payload": value}
+		row := []any{value}
 		ok, err := budget.Add(row)
 		if err != nil {
 			t.Fatal(err)
@@ -37,7 +37,7 @@ func TestResultBudgetWholeRows(t *testing.T) {
 	if result.LimitReason != LimitReasonRows || !*result.HasMore || child.Err() == nil {
 		t.Fatalf("row stop did not cancel: %+v", result)
 	}
-	if result.PayloadBytes < int64(len(data)) || result.PayloadBytes > MaxPreviewResultBytes || rows[0]["payload"] != "é<&\"\n" {
+	if result.PayloadBytes < int64(len(data)) || result.PayloadBytes > MaxPreviewResultBytes || rows[0][0] != "é<&\"\n" {
 		t.Fatal("incorrect accounting or altered value")
 	}
 	if err := budget.Error(context.Canceled); err != nil {
@@ -46,7 +46,7 @@ func TestResultBudgetWholeRows(t *testing.T) {
 }
 
 func TestResultBudgetExactBytes(t *testing.T) {
-	row := map[string]any{"payload": "escaped\"\né"}
+	row := []any{"escaped\"\né"}
 	ctx := context.Background()
 	_, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -78,8 +78,8 @@ func TestResultBudgetOversizedAndParentCancellation(t *testing.T) {
 	if err := budget.SetColumns([]QueryColumn{}); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := budget.Add(map[string]any{"payload": strings.Repeat("x", MaxPreviewResultBytes)})
-	result := budget.Apply(&QueryResult{Rows: []map[string]any{}})
+	ok, err := budget.Add([]any{strings.Repeat("x", MaxPreviewResultBytes)})
+	result := budget.Apply(&QueryResult{Rows: [][]any{}})
 	if err != nil || ok || *result.HasMore || !result.Truncated || child.Err() == nil {
 		t.Fatalf("oversized first row: %+v, error=%v", result, err)
 	}
@@ -100,9 +100,77 @@ func TestResultBudgetMetadataAndEncodingErrors(t *testing.T) {
 	_, cancel2 := context.WithCancel(ctx)
 	defer cancel2()
 	budget = NewResultBudget(ctx, cancel2, 10, MaxPreviewResultBytes)
-	if _, err := budget.Add(map[string]any{"invalid": math.NaN()}); err == nil {
+	if _, err := budget.Add([]any{math.NaN()}); err == nil {
 		t.Fatal("serialization error was hidden as truncation")
 	}
+}
+
+// The bytes sent to the webview must be exactly what plain encoding of the
+// rows would produce, including HTML escaping, nested values and nulls.
+func TestResultBudgetReusesEncodedRows(t *testing.T) {
+	ctx := context.Background()
+	_, cancel := context.WithCancel(ctx)
+	defer cancel()
+	budget := NewResultBudget(ctx, cancel, 10, MaxGUIResultBytes)
+	columns := []QueryColumn{{Name: "id", Type: "int8"}, {Name: "id", Type: "text"}, {Name: "doc", Type: "jsonb"}}
+	if err := budget.SetColumns(columns); err != nil {
+		t.Fatal(err)
+	}
+	rows := [][]any{
+		{"1", "<a&b>", map[string]any{"k": []any{1.5, nil, "é"}}},
+		{"2", nil, []byte("raw")},
+	}
+	for _, row := range rows {
+		if ok, err := budget.Add(row); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	result := budget.Apply(&QueryResult{Columns: columns, Rows: rows, RowCount: 2})
+	if result.encoded == nil {
+		t.Fatal("encoded rows were not kept")
+	}
+	got, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type plain QueryResult
+	want, err := json.Marshal(plain(*result))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotValue, wantValue any
+	if json.Unmarshal(got, &gotValue) != nil || json.Unmarshal(want, &wantValue) != nil {
+		t.Fatalf("invalid JSON: %s", got)
+	}
+	if !strings.Contains(string(got), `"rows":[["1","\u003ca\u0026b\u003e",{"k":[1.5,null,"é"]}],["2",null,"cmF3"]]`) {
+		t.Fatalf("rows not reused verbatim: %s", got)
+	}
+	if string(mustMarshal(t, gotValue)) != string(mustMarshal(t, wantValue)) {
+		t.Fatalf("reused encoding differs:\n got %s\nwant %s", got, want)
+	}
+	if result.Value(0, "id") != "<a&b>" || result.ColumnIndex("doc") != 2 || result.ColumnIndex("missing") != -1 {
+		t.Fatal("duplicate names must resolve to the last column")
+	}
+
+	// Rows changed after the budget ran: the stale bytes must not be sent.
+	result.Rows = result.Rows[:1]
+	got, err = json.Marshal(result)
+	if err != nil || strings.Contains(string(got), `"2"`) {
+		t.Fatalf("stale encoded rows reused: %s %v", got, err)
+	}
+	empty, err := json.Marshal(&QueryResult{})
+	if err != nil || !strings.Contains(string(empty), `"rows":[]`) {
+		t.Fatalf("empty rows must encode as an array: %s %v", empty, err)
+	}
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func TestPreviewBounds(t *testing.T) {

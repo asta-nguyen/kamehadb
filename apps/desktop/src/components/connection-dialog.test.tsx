@@ -41,6 +41,8 @@ function profile(overrides: Partial<ConnectionProfile>): ConnectionProfile {
     name: 'Test',
     kind: KIND.POSTGRES,
     host: 'localhost',
+    hasPassword: false,
+    hasConnectionString: false,
     readOnly: true,
     mcpEnabled: false,
     createdAt: '2026-01-01T00:00:00Z',
@@ -75,5 +77,25 @@ describe('SQLReadOnlySwitch', () => {
       expect(html).not.toContain('id="read-only"');
       expect(html).not.toContain('MCP stays read-only');
     }
+  });
+});
+
+describe('saved secrets', () => {
+  it('never prefills a saved MongoDB connection string', () => {
+    const html = renderToStaticMarkup(
+      <ConnectionDialog open editConnection={profile({ kind: KIND.MONGODB, hasConnectionString: true })} />,
+    );
+    expect(html).toMatch(/id="connectionString"[^>]*placeholder="Saved, leave empty to keep"/);
+    expect(html).not.toMatch(/id="connectionString"[^>]*value="/);
+  });
+
+  it('asks for a MongoDB connection string when none is saved', () => {
+    const html = renderToStaticMarkup(<ConnectionDialog open editConnection={profile({ kind: KIND.MONGODB })} />);
+    expect(html).toMatch(/id="connectionString"[^>]*placeholder="mongodb:\/\/localhost:27017"/);
+  });
+
+  it('marks a saved password without showing it', () => {
+    const html = renderToStaticMarkup(<ConnectionDialog open editConnection={profile({ hasPassword: true })} />);
+    expect(html).toMatch(/id="password"[^>]*placeholder="Saved, leave empty to keep"/);
   });
 });

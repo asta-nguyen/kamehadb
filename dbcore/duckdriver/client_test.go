@@ -36,7 +36,11 @@ func (a *testAdapter) RunQuery(ctx context.Context, input engines.RunQueryInput)
 	case "stderr":
 		fmt.Fprint(os.Stderr, strings.Repeat("x", MaxStderrBytes*3))
 	}
-	return &engines.QueryResult{Rows: []map[string]any{{"exact": "9007199254740993", "n": 7}}, RowCount: 1}, nil
+	return &engines.QueryResult{
+		Columns:  []engines.QueryColumn{{Name: "exact", Type: "text"}, {Name: "n", Type: "integer"}},
+		Rows:     [][]any{{"9007199254740993", 7}},
+		RowCount: 1,
+	}, nil
 }
 
 // A subprocess, not an in-process mock, exercises framing, crashes, pipe
@@ -96,7 +100,7 @@ func TestClientCancellationIndependentRequestsAndExactValues(t *testing.T) {
 	if err := client.Call(ctx, MethodQuery, engines.RunQueryInput{Query: "fast"}, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Rows[0]["exact"] != "9007199254740993" || result.Rows[0]["n"] != json.Number("7") {
+	if result.Value(0, "exact") != "9007199254740993" || result.Value(0, "n") != json.Number("7") {
 		t.Fatalf("lossy RPC: %+v", result)
 	}
 	cancel()

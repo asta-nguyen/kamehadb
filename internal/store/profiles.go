@@ -11,6 +11,11 @@ import (
 
 // Profile mirrors connection_profiles. Nullable columns use pointers so
 // generated bindings emit optional fields like the TS contract.
+//
+// Profiles are returned to the webview, so secrets never serialize: the
+// password is not loaded at all and the decrypted connection string is kept
+// for Go callers only. HasPassword and HasConnectionString tell the UI that a
+// secret is saved without revealing it. (Why)
 type Profile struct {
 	ID               string  `json:"id"`
 	Name             string  `json:"name"`
@@ -23,11 +28,17 @@ type Profile struct {
 	SSLCACert        *string `json:"sslCaCert,omitempty"`
 	FilePath         *string `json:"filePath,omitempty"`
 	Color            *string `json:"color,omitempty"`
-	ConnectionString *string `json:"connectionString,omitempty"`
-	ReadOnly         bool    `json:"readOnly"`
-	MCPEnabled       bool    `json:"mcpEnabled"`
-	CreatedAt        string  `json:"createdAt"`
-	UpdatedAt        string  `json:"updatedAt"`
+	ConnectionString *string `json:"-"`
+	// HasPassword reports a stored password, even an empty one, matching
+	// engines.ConnProfile.HasPassword.
+	HasPassword bool `json:"hasPassword"`
+	// HasConnectionString reports a stored connection string that could be
+	// decrypted; an unreadable one counts as missing so the UI asks again.
+	HasConnectionString bool   `json:"hasConnectionString"`
+	ReadOnly            bool   `json:"readOnly"`
+	MCPEnabled          bool   `json:"mcpEnabled"`
+	CreatedAt           string `json:"createdAt"`
+	UpdatedAt           string `json:"updatedAt"`
 }
 
 // ProfileInput carries create/update fields; nil means absent on update.
@@ -49,7 +60,8 @@ type ProfileInput struct {
 }
 
 const profileColumns = `id, name, kind, host, port, database, username, ssl,
-	ssl_ca_cert, file_path, color, connection_string, read_only, mcp_enabled, created_at, updated_at`
+	ssl_ca_cert, file_path, color, connection_string, password IS NOT NULL,
+	read_only, mcp_enabled, created_at, updated_at`
 
 // Field names bound into the authenticated data of encrypted profile secrets.
 const (
@@ -332,12 +344,13 @@ func (s *Store) scanProfile(row interface{ Scan(...any) error }, lenient bool) (
 	var id any
 	var host, database, username, caCert, filePath, color, connStr sql.NullString
 	var port sql.NullInt64
-	var ssl, readOnly, mcp int64
+	var ssl, hasPassword, readOnly, mcp int64
 	err := row.Scan(&id, &p.Name, &p.Kind, &host, &port, &database, &username,
-		&ssl, &caCert, &filePath, &color, &connStr, &readOnly, &mcp, &p.CreatedAt, &p.UpdatedAt)
+		&ssl, &caCert, &filePath, &color, &connStr, &hasPassword, &readOnly, &mcp, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return p, err
 	}
+	p.HasPassword = hasPassword == 1
 	if err := s.fillProfile(&p, id, host, port, database, username, caCert, filePath, color, connStr, ssl, readOnly, mcp, lenient); err != nil {
 		return p, err
 	}
@@ -373,6 +386,7 @@ func (s *Store) fillProfile(p *Profile, id any, host sql.NullString, port sql.Nu
 		}
 		p.ConnectionString = &decoded
 	}
+	p.HasConnectionString = p.ConnectionString != nil && *p.ConnectionString != ""
 	return nil
 }
 

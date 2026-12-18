@@ -160,10 +160,10 @@ func (a *Adapter) queryRows(ctx context.Context, query string, args ...any) (*sq
 	return a.db.QueryContext(ctx, query, args...)
 }
 
-// rowsToMaps scans an active sql.Rows cursor into map rows, capping at maxRows (0 for unlimited).
+// collectRows scans an active sql.Rows cursor into positional rows, capping at maxRows (0 for unlimited).
 // Pre-allocates and reuses the scan pointer buffer across iterations to prevent millions of
 // small heap allocations when reading large result sets. (How / Why / What)
-func rowsToMaps(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, []map[string]any, bool, error) {
+func collectRows(rows *sql.Rows, maxRows int64, budget *engines.ResultBudget) ([]engines.QueryColumn, [][]any, bool, error) {
 	cols, err := rows.ColumnTypes()
 	if err != nil {
 		return nil, nil, false, err
@@ -505,13 +505,13 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, limit, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, limit, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	result := budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	})
@@ -528,16 +528,16 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil
@@ -568,16 +568,16 @@ func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryIn
 	if err != nil {
 		return nil, err
 	}
-	qcols, mapRows, truncated, err := rowsToMaps(rows, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := collectRows(rows, engines.MaxGuiRows, budget)
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	if mapRows == nil {
-		mapRows = []map[string]any{}
+	if resultRows == nil {
+		resultRows = [][]any{}
 	}
 	return budget.Apply(&engines.QueryResult{
-		Columns: qcols, Rows: mapRows, RowCount: int64(len(mapRows)),
+		Columns: qcols, Rows: resultRows, RowCount: int64(len(resultRows)),
 		DurationMs: float64(time.Since(start).Microseconds()) / 1000.0,
 		Truncated:  truncated,
 	}), nil

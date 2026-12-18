@@ -38,8 +38,8 @@ func TestNativeDuckDBOffsetPagesAreStableWithDuplicateSortValues(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, row := range page.Rows {
-			id := fmt.Sprint(row["id"])
+		for rowIndex := range page.Rows {
+			id := fmt.Sprint(page.Value(rowIndex, "id"))
 			if seen[id] {
 				t.Fatalf("row %s returned twice across offset pages", id)
 			}

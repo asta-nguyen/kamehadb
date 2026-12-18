@@ -360,6 +360,26 @@ func (s *ConnectionsService) TestConnection(in store.ProfileInput) (*engines.Tes
 	return res, nil
 }
 
+// TestSavedConnection probes edited dialog values for a saved profile. The
+// webview never receives saved secrets, so an omitted (or empty) password or
+// connection string means "use the saved one", decrypted here in Go, exactly
+// as UpdateConnection keeps them on save. (Why)
+func (s *ConnectionsService) TestSavedConnection(id string, in store.ProfileInput) (*engines.TestConnectionResult, error) {
+	saved, err := s.store.ProfileForConnect(id)
+	if err != nil {
+		return nil, err
+	}
+	if in.Password == nil && saved.HasPassword {
+		password := saved.Password
+		in.Password = &password
+	}
+	if strOf(in.ConnectionString) == "" && saved.ConnectionString != "" {
+		connStr := saved.ConnectionString
+		in.ConnectionString = &connStr
+	}
+	return s.TestConnection(in)
+}
+
 // CheckConnectionHealth is the single-shot probe behind the refresh button.
 func (s *ConnectionsService) CheckConnectionHealth(id string) (*engines.TestConnectionResult, error) {
 	profile, err := s.store.GetProfile(id)

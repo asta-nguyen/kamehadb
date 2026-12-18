@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { toastError, toastSuccess } from '@/lib/toast';
 import {
   CreateConnectionProfileSchema,
-  EditConnectionProfileSchema,
+  editConnectionProfileSchema,
   safeErrorMessage,
   type CreateConnectionProfileInput,
   type UpdateConnectionProfileInput,
@@ -80,7 +80,9 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
 
   const form = useForm<CreateConnectionProfileInput>({
     resolver: zodResolver(
-      isEditing ? EditConnectionProfileSchema : CreateConnectionProfileSchema,
+      isEditing
+        ? editConnectionProfileSchema({ hasConnectionString: editConnection.hasConnectionString })
+        : CreateConnectionProfileSchema,
     ) as Resolver<CreateConnectionProfileInput>,
     mode: 'onChange',
     defaultValues: {
@@ -93,7 +95,6 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
       ssl: editConnection?.ssl ?? false,
       sslCaCert: editConnection?.sslCaCert ?? undefined,
       color: editConnection?.color ?? undefined,
-      connectionString: editConnection?.connectionString ?? undefined,
       filePath: editConnection?.filePath ?? undefined,
       readOnly: editConnection?.readOnly ?? true,
     },
@@ -112,7 +113,6 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
         ssl: editConnection.ssl ?? false,
         sslCaCert: editConnection.sslCaCert ?? undefined,
         color: editConnection.color ?? undefined,
-        connectionString: editConnection.connectionString ?? undefined,
         filePath: editConnection.filePath ?? undefined,
         readOnly: editConnection.readOnly ?? true,
       });
@@ -149,9 +149,11 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
     const timer = setTimeout(async () => {
       try {
         await runConnectionTest({
-          kind: KIND.SQLITE,
-          filePath,
-          name: 'test',
+          input: {
+            kind: KIND.SQLITE,
+            filePath,
+            name: 'test',
+          },
         });
       } catch {
         // The mutation exposes the error to the dialog.
@@ -183,7 +185,7 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   async function handleTest() {
     const values = form.getValues();
     try {
-      const result = await runConnectionTest(values);
+      const result = await runConnectionTest({ input: values, savedId: editConnection?.id });
       if (result.success) {
         toastSuccess('Connection successful!');
       }
@@ -213,9 +215,9 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
         if (values.ssl !== Boolean(editConnection.ssl)) updateValues.ssl = values.ssl;
         if (values.sslCaCert !== editConnection.sslCaCert) updateValues.sslCaCert = values.sslCaCert;
         if ((values.filePath || undefined) !== editConnection.filePath) updateValues.filePath = values.filePath;
-        if ((values.connectionString || undefined) !== editConnection.connectionString) {
-          updateValues.connectionString = values.connectionString;
-        }
+        // The saved connection string never reaches the form, so only a
+        // typed value replaces it; an empty field keeps the saved one.
+        if (values.connectionString) updateValues.connectionString = values.connectionString;
         if (values.color !== editConnection.color) updateValues.color = values.color;
         if (values.readOnly !== (editConnection.readOnly ?? true)) updateValues.readOnly = values.readOnly;
         await updateConnection.mutateAsync({
@@ -284,6 +286,8 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
               onUrlChange={handleUrlChange}
               fileInputRef={fileInputRef}
               rootCAInputRef={rootCAInputRef}
+              hasSavedPassword={editConnection?.hasPassword}
+              hasSavedConnectionString={editConnection?.hasConnectionString}
               isEditing={isEditing}
             />
 

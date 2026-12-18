@@ -37,7 +37,7 @@ func TestNativeDuckDBMillionPreviewPlan(t *testing.T) {
 	if err != nil || page.RowCount != 50 || page.PaginationMode != engines.PaginationKeyset {
 		t.Fatal(page, err)
 	}
-	if fmt.Sprint(page.Rows[0]["id"]) != "999901" || fmt.Sprint(page.Rows[49]["id"]) != "999950" {
+	if fmt.Sprint(page.Value(0, "id")) != "999901" || fmt.Sprint(page.Value(49, "id")) != "999950" {
 		t.Fatal("wrong deep page")
 	}
 	for _, query := range []string{"EXPLAIN ANALYZE SELECT * FROM million WHERE id>999900 ORDER BY id LIMIT 50", "EXPLAIN ANALYZE SELECT * FROM million ORDER BY id LIMIT 50 OFFSET 999900"} {
@@ -45,8 +45,8 @@ func TestNativeDuckDBMillionPreviewPlan(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, row := range plan.Rows {
-			t.Logf("%s\n%s", query, row["explain_value"])
+		for rowIndex := range plan.Rows {
+			t.Logf("%s\n%s", query, plan.Value(rowIndex, "explain_value"))
 		}
 	}
 }

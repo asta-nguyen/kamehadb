@@ -16,17 +16,45 @@ type QueryColumn struct {
 	Nullable *bool  `json:"nullable,omitempty"`
 }
 
+// QueryResult rows are positional: Rows[i][j] is the value of Columns[j].
+// Arrays keep duplicate column names and avoid a map per row; the frontend
+// rebuilds keyed objects once in its API layer.
 type QueryResult struct {
-	Columns        []QueryColumn    `json:"columns"`
-	Rows           []map[string]any `json:"rows"`
-	RowCount       int64            `json:"rowCount"`
-	DurationMs     float64          `json:"durationMs"`
-	Truncated      bool             `json:"truncated"`
-	PayloadBytes   int64            `json:"payloadBytes,omitempty"`
-	LimitReason    string           `json:"limitReason,omitempty"`
-	HasMore        *bool            `json:"hasMore,omitempty"`
-	NextCursor     string           `json:"nextCursor,omitempty"`
-	PaginationMode string           `json:"paginationMode,omitempty"`
+	Columns        []QueryColumn `json:"columns"`
+	Rows           [][]any       `json:"rows"`
+	RowCount       int64         `json:"rowCount"`
+	DurationMs     float64       `json:"durationMs"`
+	Truncated      bool          `json:"truncated"`
+	PayloadBytes   int64         `json:"payloadBytes,omitempty"`
+	LimitReason    string        `json:"limitReason,omitempty"`
+	HasMore        *bool         `json:"hasMore,omitempty"`
+	NextCursor     string        `json:"nextCursor,omitempty"`
+	PaginationMode string        `json:"paginationMode,omitempty"`
+
+	// encoded holds the JSON the result budget already produced for Rows, so
+	// the Wails callback does not encode every value a second time.
+	encoded *encodedRows
+}
+
+// ColumnIndex returns the position of the named column, or -1. A repeated
+// name resolves to its last occurrence, matching keyed rows where the later
+// value wins.
+func (r *QueryResult) ColumnIndex(name string) int {
+	for i := len(r.Columns) - 1; i >= 0; i-- {
+		if r.Columns[i].Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// Value returns the named column of row i, or nil when either is absent.
+func (r *QueryResult) Value(i int, column string) any {
+	j := r.ColumnIndex(column)
+	if i < 0 || i >= len(r.Rows) || j < 0 || j >= len(r.Rows[i]) {
+		return nil
+	}
+	return r.Rows[i][j]
 }
 
 type DatabaseInfo struct {
