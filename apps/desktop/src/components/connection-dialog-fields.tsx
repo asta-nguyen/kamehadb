@@ -236,6 +236,8 @@ export function ConnectionDetailsSection({
   isEditing,
   hasSavedPassword = false,
   hasSavedConnectionString = false,
+  passwordCleared = false,
+  onPasswordClearedChange,
 }: {
   form: UseFormReturn<CreateConnectionProfileInput>;
   kind: DbKind;
@@ -246,7 +248,15 @@ export function ConnectionDetailsSection({
   /** Saved secrets are never sent to the form; an empty field keeps them. */
   hasSavedPassword?: boolean;
   hasSavedConnectionString?: boolean;
+  /** The saved password will be removed on save (only for kinds where it is optional). */
+  passwordCleared?: boolean;
+  onPasswordClearedChange?: (cleared: boolean) => void;
 }) {
+  // An empty password field keeps the saved password, so removing it needs
+  // its own control. Kinds that require a password cannot drop it. (Why)
+  const canClearPassword = isEditing && hasSavedPassword && !isPasswordRequired(kind) && !!onPasswordClearedChange;
+  const showSavedPlaceholder = isEditing && hasSavedPassword && !(canClearPassword && passwordCleared);
+  const passwordError = form.formState.errors.password?.message;
   const sslEnabled = form.watch('ssl') ?? false;
   const rootCAField = form.register('sslCaCert');
 
@@ -369,9 +379,25 @@ export function ConnectionDetailsSection({
               <Input
                 id="password"
                 type="password"
-                onChange={(e) => form.setValue('password', e.target.value)}
-                placeholder={isEditing && hasSavedPassword ? SAVED_SECRET_PLACEHOLDER : ''}
+                aria-invalid={passwordError ? true : undefined}
+                onChange={(e) => {
+                  form.clearErrors('password');
+                  form.setValue('password', e.target.value);
+                }}
+                placeholder={showSavedPlaceholder ? SAVED_SECRET_PLACEHOLDER : ''}
               />
+              {passwordError && <p className="text-xs text-destructive">{passwordError}</p>}
+              {canClearPassword && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="h-auto p-0 text-xs"
+                  onClick={() => onPasswordClearedChange(!passwordCleared)}
+                >
+                  {passwordCleared ? 'Keep saved password' : 'Clear saved password'}
+                </Button>
+              )}
             </div>
           </div>
           {SSL_KINDS.includes(kind) && (

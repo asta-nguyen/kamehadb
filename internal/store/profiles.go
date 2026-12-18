@@ -57,6 +57,10 @@ type ProfileInput struct {
 	Color            *string `json:"color,omitempty"`
 	ConnectionString *string `json:"connectionString,omitempty"`
 	ReadOnly         *bool   `json:"readOnly,omitempty"`
+	// ClearPassword removes the saved password on update. The webview never
+	// receives the saved password, so an omitted password means "keep it" and
+	// clearing needs its own flag. Ignored when Password is set. (Why)
+	ClearPassword *bool `json:"clearPassword,omitempty"`
 }
 
 const profileColumns = `id, name, kind, host, port, database, username, ssl,
@@ -296,7 +300,7 @@ func (s *Store) UpdateProfile(id string, in ProfileInput) (*Profile, error) {
 		if password, err = s.encryptSecret(id, profilePasswordField, *in.Password); err != nil {
 			return nil, err
 		}
-	} else if curPassword.Valid {
+	} else if curPassword.Valid && (in.ClearPassword == nil || !*in.ClearPassword) {
 		password = curPassword.String
 	}
 	connStr := any(nil)

@@ -48,7 +48,7 @@ func TestTestSavedConnectionUsesStoredSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	newHost, typed, empty, typedConn := "db2.local", "typed-password", "", "mongodb://typed@h/db"
+	typed, empty, typedConn := "typed-password", "", "mongodb://typed@h/db"
 	cases := []struct {
 		name string
 		id   string
@@ -57,9 +57,9 @@ func TestTestSavedConnectionUsesStoredSecrets(t *testing.T) {
 	}{
 		{
 			"omitted password uses saved", sqlProfile.ID,
-			store.ProfileInput{Kind: &kind, Host: &newHost, Username: &user},
+			store.ProfileInput{Kind: &kind, Host: &host, Username: &user},
 			func(cp engines.ConnProfile) bool {
-				return cp.Password == password && cp.HasPassword && cp.Host == newHost
+				return cp.Password == password && cp.HasPassword && cp.Host == host
 			},
 		},
 		{

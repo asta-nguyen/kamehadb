@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionProfile } from '@kamehadb/shared';
 import { KIND } from '@/lib/kinds';
-import { ConnectionDialog } from './connection-dialog';
+import { ConnectionDialog, needsPasswordReentry } from './connection-dialog';
 
 // Render dialog parts inline so the switch markup is reachable in Vitest's
 // Node-only setup; the real dialog portals out of the server-rendered tree.
@@ -98,5 +98,32 @@ describe('saved secrets', () => {
     const html = renderToStaticMarkup(<ConnectionDialog open editConnection={profile({ hasPassword: true })} />);
     expect(html).toMatch(/id="password"[^>]*placeholder="Saved, leave empty to keep"/);
     expect(html).not.toMatch(/id="password"[^>]*value="/);
+  });
+});
+
+describe('saved password and a changed endpoint', () => {
+  const saved = { hasPassword: true };
+
+  it('asks again when host, port, username or kind change without a new password', () => {
+    for (const changes of [{ host: 'evil.example' }, { port: 6543 }, { username: 'root' }, { kind: KIND.MYSQL }]) {
+      expect(needsPasswordReentry(saved, { kind: KIND.POSTGRES }, changes)).toBe(true);
+    }
+  });
+
+  it('keeps the saved password for metadata edits, a typed password or a cleared one', () => {
+    expect(needsPasswordReentry(saved, { kind: KIND.POSTGRES }, { name: 'renamed' })).toBe(false);
+    expect(needsPasswordReentry(saved, { kind: KIND.POSTGRES, password: 'new' }, { host: 'h2' })).toBe(false);
+    expect(needsPasswordReentry(saved, { kind: KIND.CLICKHOUSE }, { host: 'h2', clearPassword: true })).toBe(false);
+    expect(needsPasswordReentry({ hasPassword: false }, { kind: KIND.POSTGRES }, { host: 'h2' })).toBe(false);
+    expect(needsPasswordReentry(saved, { kind: KIND.SQLITE }, { kind: KIND.SQLITE })).toBe(false);
+  });
+
+  it('offers to clear a saved password only where it is optional', () => {
+    const optional = renderToStaticMarkup(
+      <ConnectionDialog open editConnection={profile({ kind: KIND.CLICKHOUSE, hasPassword: true })} />,
+    );
+    expect(optional).toContain('Clear saved password');
+    const required = renderToStaticMarkup(<ConnectionDialog open editConnection={profile({ hasPassword: true })} />);
+    expect(required).not.toContain('Clear saved password');
   });
 });

@@ -1,17 +1,25 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toastError, toastSuccess } from '@/lib/toast';
 import {
   CreateConnectionProfileSchema,
   editConnectionProfileSchema,
+  isPasswordRequired,
   safeErrorMessage,
   type CreateConnectionProfileInput,
   type UpdateConnectionProfileInput,
   type ConnectionProfile,
   type DbKind,
 } from '@kamehadb/shared';
-import { KIND, ALL_KINDS, PROTOCOL_ALIASES, DEFAULT_PORTS, isFileDatabaseKind, isSqlKind } from '@/lib/kinds';
+import {
+  KIND,
+  ALL_KINDS,
+  PROTOCOL_ALIASES,
+  DEFAULT_PORTS,
+  isFileDatabaseKind,
+  isSqlKind,
+} from '@/lib/kinds';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -63,6 +71,35 @@ function parseConnectionUrl(url: string): Partial<CreateConnectionProfileInput> 
   }
 }
 
+export const PASSWORD_REENTRY_MESSAGE =
+  'Re-enter the password when changing the host, port, username or database type';
+
+/**
+ * A saved password belongs to the server and account it was typed for, and
+ * the backend refuses to reuse it once kind, host, port or username change.
+ * The dialog asks for it before saving instead of showing that error after.
+ * File databases and MongoDB never send the password field. (What / Why)
+ */
+export function needsPasswordReentry(
+  saved: Pick<ConnectionProfile, 'hasPassword'>,
+  values: Pick<CreateConnectionProfileInput, 'kind' | 'password'>,
+  changes: UpdateConnectionProfileInput,
+): boolean {
+  const endpointMoved =
+    changes.kind !== undefined ||
+    changes.host !== undefined ||
+    changes.port !== undefined ||
+    changes.username !== undefined;
+  return (
+    endpointMoved &&
+    saved.hasPassword &&
+    !values.password &&
+    !changes.clearPassword &&
+    !isFileDatabaseKind(values.kind) &&
+    values.kind !== KIND.MONGODB
+  );
+}
+
 type ConnectionDialogProps = {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -77,6 +114,7 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
   const { mutateAsync: runConnectionTest, reset: resetConnectionTest } = testConnection;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rootCAInputRef = useRef<HTMLInputElement>(null);
+  const [passwordCleared, setPasswordCleared] = useState(false);
 
   const form = useForm<CreateConnectionProfileInput>({
     resolver: zodResolver(
@@ -102,6 +140,7 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
 
   // Reset form when editConnection changes (e.g. opening edit dialog for a different connection)
   useEffect(() => {
+    setPasswordCleared(false);
     if (editConnection) {
       form.reset({
         name: editConnection.name,
@@ -212,6 +251,12 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
         if (values.database !== (editConnection.database ?? '')) updateValues.database = values.database;
         if (values.username !== (editConnection.username ?? '')) updateValues.username = values.username;
         if (values.password) updateValues.password = values.password;
+        else if (passwordCleared && editConnection.hasPassword && !isPasswordRequired(values.kind))
+          updateValues.clearPassword = true;
+        if (needsPasswordReentry(editConnection, values, updateValues)) {
+          form.setError('password', { message: PASSWORD_REENTRY_MESSAGE });
+          return;
+        }
         if (values.ssl !== Boolean(editConnection.ssl)) updateValues.ssl = values.ssl;
         if (values.sslCaCert !== editConnection.sslCaCert) updateValues.sslCaCert = values.sslCaCert;
         if ((values.filePath || undefined) !== editConnection.filePath) updateValues.filePath = values.filePath;
@@ -288,6 +333,8 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
               rootCAInputRef={rootCAInputRef}
               hasSavedPassword={editConnection?.hasPassword}
               hasSavedConnectionString={editConnection?.hasConnectionString}
+              passwordCleared={passwordCleared}
+              onPasswordClearedChange={setPasswordCleared}
               isEditing={isEditing}
             />
 
