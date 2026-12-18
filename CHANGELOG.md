@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Landing page install section** — shows the one-line install commands for macOS, Linux x86_64 and Windows, each with a Copy button, ahead of the direct download, and tells macOS users how to open a browser-downloaded copy that Gatekeeper blocks (System Settings → Privacy & Security → Open Anyway).
+
 ---
 
 ## [v2.2.0] — 2026-12-18
