@@ -312,8 +312,9 @@ func TestProviderLifecycleWrongFamilyZeroConstructors(t *testing.T) {
 	}
 }
 
-// Saved SQL health reuses the managed provider; saved Mongo/Redis health and
-// unsaved dialog input run fresh uncached probes that close after the call.
+// Saved SQL health reuses the managed provider once the connection is open;
+// before that, and for saved Mongo/Redis health and unsaved dialog input, it
+// runs fresh uncached probes that close after the call.
 func TestProviderLifecycleProbeFreshness(t *testing.T) {
 	root := t.TempDir()
 	metadata, err := store.Open(filepath.Join(root, "metadata.db"))
@@ -352,16 +353,31 @@ func TestProviderLifecycleProbeFreshness(t *testing.T) {
 	f := newLifecycleFakes(t, db)
 	svc := NewConnectionsService(metadata, db)
 
-	// Saved SQL health goes through Manager.Get: two rounds share one
-	// construction and close nothing.
+	// Saved SQL health before the connection is opened: each round opens
+	// and closes a fresh provider, leaving no managed pool behind.
 	for i := 0; i < 2; i++ {
 		res, err := svc.CheckConnectionHealth(pg.ID)
 		if err != nil || res == nil || !res.Success {
 			t.Fatalf("sql health %d: %v %+v", i, err, res)
 		}
 	}
-	if f.sqlCalls.Load() != 1 || f.sqlClose.Load() != 0 {
-		t.Fatalf("saved sql health: calls=%d closes=%d, want 1/0", f.sqlCalls.Load(), f.sqlClose.Load())
+	if f.sqlCalls.Load() != 2 || f.sqlClose.Load() != 2 || db.Has(pg.ID) {
+		t.Fatalf("unopened sql health: calls=%d closes=%d open=%v, want 2/2/false", f.sqlCalls.Load(), f.sqlClose.Load(), db.Has(pg.ID))
+	}
+
+	// Once opened, health goes through Manager.Get: two rounds share the
+	// one construction and close nothing.
+	if _, err := db.Get(context.Background(), pg.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		res, err := svc.CheckConnectionHealth(pg.ID)
+		if err != nil || res == nil || !res.Success {
+			t.Fatalf("open sql health %d: %v %+v", i, err, res)
+		}
+	}
+	if f.sqlCalls.Load() != 3 || f.sqlClose.Load() != 2 {
+		t.Fatalf("open sql health: calls=%d closes=%d, want 3/2", f.sqlCalls.Load(), f.sqlClose.Load())
 	}
 
 	// Saved mongo health opens and closes a fresh provider each round.
@@ -382,8 +398,8 @@ func TestProviderLifecycleProbeFreshness(t *testing.T) {
 	if err != nil || res == nil || !res.Success {
 		t.Fatalf("unsaved sql probe: %v %+v", err, res)
 	}
-	if f.sqlCalls.Load() != 2 || f.sqlClose.Load() != 1 {
-		t.Fatalf("unsaved sql probe: calls=%d closes=%d, want 2/1", f.sqlCalls.Load(), f.sqlClose.Load())
+	if f.sqlCalls.Load() != 4 || f.sqlClose.Load() != 3 {
+		t.Fatalf("unsaved sql probe: calls=%d closes=%d, want 4/3", f.sqlCalls.Load(), f.sqlClose.Load())
 	}
 	res, err = svc.TestConnection(store.ProfileInput{Kind: &rdKind, Host: &host})
 	if err != nil || res == nil || !res.Success {

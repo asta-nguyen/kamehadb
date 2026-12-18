@@ -490,11 +490,13 @@ func (s *ConnectionsService) testConnectionByKind(connectionID string, cp engine
 		}
 		return adapter.TestConnection(s.ctxOrBG())
 	}
-	switch cp.Kind {
-	case engines.KindPostgres:
-		return postgresprovider.TestPostgresConnection(s.ctxOrBG(), cp)
-	case engines.KindMySQL:
-		return mysqlprovider.TestMysqlConnection(s.ctxOrBG(), cp)
+	if connectionID == "" {
+		switch cp.Kind {
+		case engines.KindPostgres:
+			return postgresprovider.TestPostgresConnection(s.ctxOrBG(), cp)
+		case engines.KindMySQL:
+			return mysqlprovider.TestMysqlConnection(s.ctxOrBG(), cp)
+		}
 	}
 	if !engines.IsSQLKind(cp.Kind) && cp.Kind != engines.KindMongoDB && cp.Kind != engines.KindRedis {
 		return &engines.TestConnectionResult{
