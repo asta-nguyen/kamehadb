@@ -17,7 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
-- **Read-only enforced by the database for more engines** — read-only SQL Server, Oracle, ClickHouse and DuckDB profiles now run GUI queries in a read-only (or always rolled back) session, not only behind the keyword check.
+- **Read-only enforced by the database for more engines** — read-only SQL Server, Oracle, ClickHouse and DuckDB profiles now run GUI queries in a read-only (or always rolled back) session, not only behind the keyword check. On SQL Server this is a rollback, not a block: a batch that commits or rolls back its own transaction can keep its changes (the app then reports an error), and effects outside the database are not undone.
 - **Read-only covers the psql terminal and restores** — the psql terminal of a read-only Postgres profile starts with `default_transaction_read_only=on`, and restores into a read-only profile are refused. Profiles are read-only by default, so turn Read-only off in the connection settings before restoring into a database.
 - **Saved AI API keys stay in Go** — AI settings no longer send saved API keys to the UI. Leaving the key empty keeps the saved key only while the Base URL stays the same, and a **Clear saved key** link removes it.
 - **Faster SQLite and MySQL schema browsing** — SQLite metadata reads no longer wait behind a long-running query on the same file, and SQLite and MySQL table lists show estimated row counts instead of running `COUNT(*)` on every table.
@@ -48,7 +48,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Install script paths** — the Linux desktop entry quotes the install path, so a data directory with spaces, quotes or `$` still launches the app.
 - **mongosh install race** — opening a Mongo shell while the bundled mongosh is still installing waits for the install instead of starting a half-written copy.
 - **AI schema index** — changing the embedding endpoint (Base URL) or model dimension rebuilds the index instead of mixing vectors, a one-item embedding batch is retried correctly, and editing a connection while an index build starts can no longer leave the old schema marked current.
-- **Connection test** — a result is cleared when a field that changes the connection is edited, credentials in driver errors are redacted, and switching a saved profile to MongoDB or a file database tests the typed values without reading the saved password.
+- **Connection test** — a result is cleared when a field that changes the connection is edited, credentials in driver errors are redacted, a test of a saved profile uses its saved host and port for fields the request leaves out, a cleared saved password is not used, and switching a saved profile to MongoDB or a file database tests the typed values without reading the saved password.
+- **Saved password and socket paths** — a case-only change to a Unix socket path now counts as a new server and asks for the password again.
+- **AI settings save errors** — a failed save (for example a changed Base URL whose saved key no longer applies) now shows the error instead of doing nothing.
+- **AI prompts from the schema tree or query history** — a prompt queued for one connection is no longer sent to another connection's chat.
+- **Read-only SQL Server timeout** — waiting for a pooled connection now counts against the query timeout, as it does for other queries.
+- **SQLite row estimate** — a table with rowids near the 64-bit limit no longer shows a negative row count.
+- **Health check limit** — a probe that runs past its timeout keeps its place in the limit of 8, so a slow server cannot cause more than 8 probes at once.
+- **MCP token migration** — sealing a legacy plaintext token can no longer put the old token back over a newly rotated one.
 - **Mongo shell after editing a connection** — saving new connection details restarts a shell that has exited.
 
 ---

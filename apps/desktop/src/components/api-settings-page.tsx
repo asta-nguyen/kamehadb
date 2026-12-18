@@ -9,11 +9,12 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { navigateTo } from '@/store';
 import { api } from '@/lib/api';
+import { toastError } from '@/lib/toast';
 import { useQuery } from '@tanstack/react-query';
 import { useAISettings, useSaveAISettings } from '@/hooks/use-ai-chat';
 import { McpSettingsSection } from '@/components/mcp-settings-section';
 import { UpdateSettingsSection } from '@/components/update-settings-section';
-import type { AIProvider, AIProviderConfig, AISettings } from '@kamehadb/shared';
+import { safeErrorMessage, type AIProvider, type AIProviderConfig, type AISettings } from '@kamehadb/shared';
 
 // Shown in the key field while a saved key applies; the key itself stays in Go.
 const SAVED_KEY_PLACEHOLDER = '•••••••• (saved)';
@@ -161,7 +162,9 @@ export function providerHasApiKey(config: AIProviderConfig) {
 // key must never be sent to a different endpoint.)
 export function savedKeyStillApplies(config: AIProviderConfig, saved: AIProviderConfig | undefined) {
   return (
-    Boolean(saved?.hasApiKey) && !config.clearApiKey && normalizeBaseUrl(config.baseUrl) === normalizeBaseUrl(saved?.baseUrl)
+    Boolean(saved?.hasApiKey) &&
+    !config.clearApiKey &&
+    normalizeBaseUrl(config.baseUrl) === normalizeBaseUrl(saved?.baseUrl)
   );
 }
 
@@ -520,7 +523,14 @@ export function ApiSettingsPage() {
 
   async function handleSave() {
     const payload = normalizeSettings(state.draft);
-    await saveSettings.mutateAsync(payload);
+    try {
+      await saveSettings.mutateAsync(payload);
+    } catch (err) {
+      // Go rejects with a plain string, e.g. when a changed Base URL means the
+      // saved key no longer applies and has to be entered again.
+      toastError(typeof err === 'string' ? err : safeErrorMessage(err, 'Failed to save settings'));
+      return;
+    }
     dispatch({ type: 'commit', savedSnapshot: toSavedSnapshot(payload) });
   }
 

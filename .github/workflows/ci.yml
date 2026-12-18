@@ -80,6 +80,9 @@ jobs:
         with:
           go-version-file: go.mod
           go-package: ./...
+          # The repository is already checked out above; the action's own
+          # checkout runs git clean, which would delete the dist placeholder.
+          repo-checkout: false
 
   build-check:
     runs-on: ubuntu-latest

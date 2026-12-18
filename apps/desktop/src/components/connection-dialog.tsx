@@ -233,8 +233,11 @@ export function ConnectionDialog({ open, onOpenChange, editConnection }: Connect
 
   async function handleTest() {
     const values = form.getValues();
+    // Test what Save would keep: a cleared saved password is not used.
+    const input =
+      passwordCleared && !values.password && editConnection?.hasPassword ? { ...values, clearPassword: true } : values;
     try {
-      const result = await runConnectionTest({ input: values, savedId: editConnection?.id });
+      const result = await runConnectionTest({ input, savedId: editConnection?.id });
       if (result.success) {
         toastSuccess('Connection successful!');
       }

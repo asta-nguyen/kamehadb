@@ -27,10 +27,12 @@ import (
 	"github.com/asta-nguyen/kamehadb/internal/terminal"
 )
 
+// connTestTimeout is CONNECTION_TEST_TIMEOUT_MS from the sidecar constants;
+// a variable so tests can shorten it.
+var connTestTimeout = 5 * time.Second
+
 const (
-	// CONNECTION_TEST_TIMEOUT_MS / CONNECTION_HEALTH_INTERVAL_MS from the
-	// sidecar constants.
-	connTestTimeout    = 5 * time.Second
+	// CONNECTION_HEALTH_INTERVAL_MS from the sidecar constants.
 	connHealthInterval = 60 * time.Second
 
 	// HealthEvent carries the id→result map the SSE stream used to push.
@@ -425,6 +427,37 @@ func endpointChanged(in store.ProfileInput, saved *store.Profile) bool {
 	return in.Username != nil && strings.TrimSpace(*in.Username) != strings.TrimSpace(strOf(saved.Username))
 }
 
+// withSavedFields fills the endpoint fields that in omits from the saved
+// profile, the way an update keeps them, so a test with a saved password
+// probes the saved server and not a default such as localhost:5432. (Why)
+func withSavedFields(in store.ProfileInput, saved *store.Profile) store.ProfileInput {
+	if in.Kind == nil {
+		in.Kind = &saved.Kind
+	}
+	if in.Host == nil {
+		in.Host = saved.Host
+	}
+	if in.Port == nil {
+		in.Port = saved.Port
+	}
+	if in.Database == nil {
+		in.Database = saved.Database
+	}
+	if in.Username == nil {
+		in.Username = saved.Username
+	}
+	if in.SSL == nil {
+		in.SSL = &saved.SSL
+	}
+	if in.SSLCACert == nil {
+		in.SSLCACert = saved.SSLCACert
+	}
+	if in.FilePath == nil {
+		in.FilePath = saved.FilePath
+	}
+	return in
+}
+
 // usesProfilePassword reports whether kind sends the profile password field
 // anywhere. File databases and MongoDB (which keeps its credentials in the
 // connection string) never do, so a test of those kinds needs no saved
@@ -434,11 +467,15 @@ func usesProfilePassword(kind string) bool {
 }
 
 func normalizedHost(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimSpace(host)
 	if host == "" {
 		return defaultHost
 	}
-	return host
+	// Unix socket paths are case-sensitive; only host names fold case.
+	if strings.HasPrefix(host, "/") {
+		return host
+	}
+	return strings.ToLower(host)
 }
 
 func normalizedPort(kind string, port *int64) int64 {
@@ -470,7 +507,9 @@ func (s *ConnectionsService) TestSavedConnection(id string, in store.ProfileInpu
 	if saved == nil {
 		return nil, errConnectionNotFound
 	}
-	if strOf(in.Password) == "" && saved.HasPassword && usesProfilePassword(orStr(in.Kind, saved.Kind)) {
+	in = withSavedFields(in, saved)
+	clearing := in.ClearPassword != nil && *in.ClearPassword
+	if strOf(in.Password) == "" && saved.HasPassword && !clearing && usesProfilePassword(orStr(in.Kind, saved.Kind)) {
 		if endpointChanged(in, saved) {
 			return &engines.TestConnectionResult{Success: false, Message: errPasswordReentry.Error()}, nil
 		}
@@ -626,14 +665,18 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 		go func() {
 			defer wg.Done()
 			slots <- struct{}{}
-			defer func() { <-slots }()
+			release := func() { <-slots }
 			cp, err := s.store.ProfileForConnect(p.ID)
 			var res *engines.TestConnectionResult
 			start := time.Now()
 			if err != nil {
+				release()
 				res = &engines.TestConnectionResult{Success: false, Message: err.Error()}
 			} else {
-				res = s.timedCheck(p.ID, cp)
+				// The slot is held until the probe itself returns, not until
+				// this caller times out, so slow probes still count toward
+				// the limit. (Why)
+				res = s.timedCheck(p.ID, cp, release)
 			}
 			latency := float64(time.Since(start).Microseconds()) / 1000
 			mu.Lock()
@@ -650,10 +693,14 @@ func (s *ConnectionsService) CheckAllHealth() (map[string]HealthResult, error) {
 }
 
 // timedCheck mirrors withTimeout: caller gets a timeout result while the
-// underlying probe stays in the inflight map for the next round.
-func (s *ConnectionsService) timedCheck(id string, cp engines.ConnProfile) *engines.TestConnectionResult {
+// underlying probe stays in the inflight map for the next round. done runs
+// when the probe returns, which can be after timedCheck has returned.
+func (s *ConnectionsService) timedCheck(id string, cp engines.ConnProfile, done func()) *engines.TestConnectionResult {
 	resCh := make(chan *engines.TestConnectionResult, 1)
-	go func() { resCh <- s.activeHealthCheck(id, cp) }()
+	go func() {
+		defer done()
+		resCh <- s.activeHealthCheck(id, cp)
+	}()
 	select {
 	case r := <-resCh:
 		return r

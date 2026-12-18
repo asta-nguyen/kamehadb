@@ -741,6 +741,19 @@ func (a *Adapter) RunQueryBounded(ctx context.Context, input engines.BoundedQuer
 	}, nil
 }
 
+// clampEstimate converts a float estimate to int64 without overflow: a value
+// at or past 2^63, possible with rowids near the int64 limit, would wrap to a
+// negative count, so it saturates at math.MaxInt64.
+func clampEstimate(v float64) int64 {
+	if v >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	if v < 0 {
+		return 0
+	}
+	return int64(v)
+}
+
 // rowEstimate returns a table's row count without walking a large table
 // (COUNT(*) reads every page: half a second cold on a 10M-row file); the stats views
 // label it approximate. Up to sqliteExactCountLimit rows the count is exact
@@ -765,7 +778,7 @@ func (a *Adapter) rowEstimate(ctx context.Context, table string) (int64, error) 
 		fmt.Sprintf("SELECT (SELECT min(rowid) FROM %[1]s), (SELECT max(rowid) FROM %[1]s), (SELECT rowid FROM %[1]s ORDER BY rowid LIMIT 1 OFFSET %[2]d)", esc(table), sqliteExactCountLimit),
 	).Scan(&low, &high, &edge); err == nil && edge > low {
 		density := float64(sqliteExactCountLimit+1) / (float64(edge) - float64(low) + 1)
-		return int64(math.Round((float64(high) - float64(low) + 1) * density)), nil
+		return clampEstimate(math.Round((float64(high) - float64(low) + 1) * density)), nil
 	}
 	// A missing sqlite_stat1 or a table it does not cover leaves the bound.
 	var analyzed sql.NullInt64

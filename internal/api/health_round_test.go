@@ -91,3 +91,61 @@ func TestHealthRoundIsBoundedAndOpensNoPools(t *testing.T) {
 		t.Fatal("probe of an open connection built a new provider")
 	}
 }
+
+// hangingProbeAdapter outlives the caller's timeout.
+type hangingProbeAdapter struct {
+	engines.UnsupportedAdapter
+	running, peak *atomic.Int32
+}
+
+func (a *hangingProbeAdapter) TestConnection(context.Context) (*engines.TestConnectionResult, error) {
+	n := a.running.Add(1)
+	for {
+		p := a.peak.Load()
+		if n <= p || a.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	a.running.Add(-1)
+	return &engines.TestConnectionResult{Success: true}, nil
+}
+
+func (a *hangingProbeAdapter) Close() error { return nil }
+
+// A probe that outlives its caller's timeout keeps its slot, so the limit
+// bounds live probes, not only waiting callers. (Why)
+func TestHealthRoundHoldsSlotUntilProbeReturns(t *testing.T) {
+	old := connTestTimeout
+	connTestTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { connTestTimeout = old })
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "kamehadb.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db := testDBEmpty(t, st)
+	var running, peak atomic.Int32
+	if err := db.Registry.Register(engines.KindSQLite, func(context.Context, dbcore.Config) (dbcore.Provider, error) {
+		return dbcore.NewSQLProvider(&hangingProbeAdapter{running: &running, peak: &peak}), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range healthCheckConcurrency + 4 {
+		name, kind, path := fmt.Sprintf("p%d", i), engines.KindSQLite, filepath.Join(t.TempDir(), "x.db")
+		if _, err := st.CreateProfile(store.ProfileInput{Name: &name, Kind: &kind, FilePath: &path}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := NewConnectionsService(st, db).CheckAllHealth(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for running.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := peak.Load(); got > healthCheckConcurrency {
+		t.Fatalf("peak live probes = %d, want <= %d", got, healthCheckConcurrency)
+	}
+}

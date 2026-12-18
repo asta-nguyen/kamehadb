@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"math"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -120,5 +121,14 @@ func TestRelativePathWithColonOpensReadOnly(t *testing.T) {
 	res, err := a.RunQueryBounded(context.Background(), engines.BoundedQueryInput{Query: "SELECT v FROM t", MaxRows: 1})
 	if err != nil || len(res.Rows) != 1 {
 		t.Fatalf("read failed: %v", err)
+	}
+}
+
+func TestClampEstimateDoesNotWrap(t *testing.T) {
+	if got := clampEstimate(math.Exp2(63)); got != math.MaxInt64 {
+		t.Fatalf("clampEstimate(2^63) = %d, want MaxInt64", got)
+	}
+	if got := clampEstimate(1234); got != 1234 {
+		t.Fatalf("clampEstimate(1234) = %d", got)
 	}
 }
