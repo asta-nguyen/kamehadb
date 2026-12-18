@@ -19,7 +19,9 @@ import (
 // come from pg_constraint, pairing conkey[i] with confkey[i], so a composite
 // foreign key maps each column to its own referenced column. When a column
 // belongs to several foreign keys, the one with the first constraint name is
-// reported.
+// reported. A foreign key is only reported when the user can see the
+// referenced table (the information_schema.tables rule), so autocomplete and
+// the AI index never name a table the user has no access to. (Why)
 const pgCatalogColumnsSQL = `SELECT
 	c.relname AS table_name,
 	n.nspname AS table_schema,
@@ -70,6 +72,9 @@ LEFT JOIN LATERAL (
 	JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace
 	JOIN pg_catalog.pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = k.refnum
 	WHERE con.conrelid = c.oid AND con.contype = 'f' AND k.attnum = a.attnum
+		AND (pg_catalog.pg_has_role(rc.relowner, 'USAGE')
+			OR pg_catalog.has_table_privilege(rc.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+			OR pg_catalog.has_any_column_privilege(rc.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
 	ORDER BY con.conname
 	LIMIT 1
 ) fk ON true
