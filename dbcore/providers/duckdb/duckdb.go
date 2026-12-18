@@ -180,6 +180,14 @@ func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*e
 	return request[*engines.QueryResult](ctx, a, duckdriver.MethodQuery, input)
 }
 
+// RunQueryReadOnly asks the helper to run the query in a DuckDB read-only
+// transaction, used for connections marked read-only.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	return request[*engines.QueryResult](ctx, a, duckdriver.MethodQueryReadOnly, input)
+}
+
+var _ engines.ReadOnlyRunner = (*Adapter)(nil)
+
 func (a *Adapter) GetTableStats(ctx context.Context, table string) (*engines.TableStats, error) {
 	return request[*engines.TableStats](ctx, a, duckdriver.MethodStats, table)
 }

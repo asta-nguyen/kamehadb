@@ -5,6 +5,7 @@ package embedded
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"strings"
@@ -98,7 +99,17 @@ func normalizeValue(v any) any {
 // Pre-allocates and reuses the scan pointer buffer across iterations to prevent millions of
 // small heap allocations when reading large result sets. (How / Why / What)
 func (a *Adapter) queryRows(ctx context.Context, query string, maxRows int64, budget *engines.ResultBudget, args ...any) ([]engines.QueryColumn, [][]any, bool, error) {
-	rows, err := a.db.QueryContext(ctx, query, args...)
+	return queryRowsOn(ctx, a.db, query, maxRows, budget, args...)
+}
+
+// queryer is the QueryContext method shared by *sql.DB and *sql.Conn, so the
+// read-only path collects rows on its pinned connection the same way.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func queryRowsOn(ctx context.Context, q queryer, query string, maxRows int64, budget *engines.ResultBudget, args ...any) ([]engines.QueryColumn, [][]any, bool, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -417,12 +428,44 @@ func (a *Adapter) PreviewRowsWithColumns(ctx context.Context, input engines.Prev
 }
 
 func (a *Adapter) RunQuery(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	return runQuery(ctx, input, a.db)
+}
+
+// RunQueryReadOnly runs the query inside BEGIN TRANSACTION READ ONLY on one
+// pinned connection and rolls it back, used for connections marked
+// read-only, so DuckDB refuses writes to the database file. It does not
+// cover what lives outside that file: TEMP tables, SET, ATTACH, COPY ... TO
+// and extension installs, which the keyword screening still has to stop.
+// database/sql has no read-only DuckDB transaction (go-duckdb rejects
+// TxOptions.ReadOnly), hence the explicit statements.
+func (a *Adapter) RunQueryReadOnly(ctx context.Context, input engines.RunQueryInput) (*engines.QueryResult, error) {
+	conn, err := a.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN TRANSACTION READ ONLY"); err != nil {
+		return nil, err
+	}
+	result, err := runQuery(ctx, input, conn)
+	// The rollback outlives a cancelled request; if it still fails, the
+	// connection is discarded so the pool never hands out a connection that
+	// is left inside the read-only transaction.
+	if _, rollbackErr := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK"); rollbackErr != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+	return result, err
+}
+
+var _ engines.ReadOnlyRunner = (*Adapter)(nil)
+
+func runQuery(ctx context.Context, input engines.RunQueryInput, q queryer) (*engines.QueryResult, error) {
 	start := time.Now()
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	budget := engines.NewResultBudget(parent, cancel, engines.MaxGuiRows, engines.MaxGUIResultBytes)
-	qcols, resultRows, truncated, err := a.queryRows(ctx, input.Query, engines.MaxGuiRows, budget)
+	qcols, resultRows, truncated, err := queryRowsOn(ctx, q, input.Query, engines.MaxGuiRows, budget)
 	if err != nil {
 		return nil, err
 	}
